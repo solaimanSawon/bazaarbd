@@ -1,0 +1,418 @@
+'use strict';
+
+/*
+ * BazaarBD API — multi-vendor e-commerce marketplace.
+ * Roles: customer (shop, order, review), seller (own products & orders),
+ * admin (everything + stats, users, coupons).
+ * Money is stored as integer taka to avoid floating-point errors.
+ */
+
+const path = require('path');
+const express = require('express');
+const cors = require('cors');
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const { db, audit } = require('./db');
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+const JWT_SECRET = process.env.JWT_SECRET || 'bazaarbd-dev-secret-change-in-production';
+const COMMISSION_PERCENT = 8;
+
+app.use(cors());
+app.use(express.json({ limit: '1mb' }));
+
+const wrap = (fn) => (req, res) => {
+  try { fn(req, res); } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Server error' });
+  }
+};
+const bad = (res, message, status = 400) => res.status(status).json({ error: message });
+
+function auth(req, res, next) {
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : null;
+  if (!token) return bad(res, 'Login required', 401);
+  try {
+    req.user = jwt.verify(token, JWT_SECRET);
+    next();
+  } catch {
+    return bad(res, 'Session expired, please login again', 401);
+  }
+}
+const requireRole = (...roles) => (req, res, next) => {
+  if (!roles.includes(req.user.role)) return bad(res, 'You do not have permission', 403);
+  next();
+};
+const publicUser = (u) => ({
+  id: u.id, name: u.name, email: u.email, role: u.role,
+  shop_name: u.shop_name, phone: u.phone,
+});
+const signToken = (u) => jwt.sign(
+  { id: u.id, name: u.name, email: u.email, role: u.role }, JWT_SECRET, { expiresIn: '7d' }
+);
+
+app.get('/health', (req, res) => res.json({ ok: true, service: 'bazaarbd' }));
+
+// ------------------------------------------------------------------ auth
+app.post('/api/auth/register', wrap((req, res) => {
+  const { name, email, password, role, shop_name, phone } = req.body || {};
+  if (!name || !email || !password) return bad(res, 'Name, email and password are required');
+  if (password.length < 6) return bad(res, 'Password must be at least 6 characters');
+  const finalRole = role === 'seller' ? 'seller' : 'customer';
+  if (finalRole === 'seller' && !shop_name) return bad(res, 'Shop name is required for sellers');
+  const exists = db.prepare('SELECT id FROM users WHERE email = ?').get(email.toLowerCase());
+  if (exists) return bad(res, 'This email is already registered');
+  const info = db.prepare(
+    'INSERT INTO users (name, email, password_hash, role, shop_name, phone) VALUES (?, ?, ?, ?, ?, ?)'
+  ).run(name.trim(), email.toLowerCase().trim(), bcrypt.hashSync(password, 10),
+    finalRole, (shop_name || '').trim(), (phone || '').trim());
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(info.lastInsertRowid);
+  audit(user.id, 'register', user.email);
+  res.status(201).json({ token: signToken(user), user: publicUser(user) });
+}));
+
+app.post('/api/auth/login', wrap((req, res) => {
+  const { email, password } = req.body || {};
+  const user = db.prepare('SELECT * FROM users WHERE email = ?').get((email || '').toLowerCase());
+  if (!user || !bcrypt.compareSync(password || '', user.password_hash)) {
+    return bad(res, 'Wrong email or password', 401);
+  }
+  res.json({ token: signToken(user), user: publicUser(user) });
+}));
+
+app.get('/api/auth/me', auth, wrap((req, res) => {
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  if (!user) return bad(res, 'User not found', 404);
+  res.json({ user: publicUser(user) });
+}));
+
+// -------------------------------------------------------------- catalogue
+app.get('/api/categories', wrap((req, res) => {
+  res.json({ categories: db.prepare('SELECT * FROM categories ORDER BY name').all() });
+}));
+
+const productSelect = `
+  SELECT p.*, c.name AS category_name, u.shop_name,
+    COALESCE((SELECT AVG(rating) FROM reviews WHERE product_id = p.id), 0) AS avg_rating,
+    (SELECT COUNT(*) FROM reviews WHERE product_id = p.id) AS review_count
+  FROM products p
+  JOIN categories c ON c.id = p.category_id
+  JOIN users u ON u.id = p.seller_id`;
+
+app.get('/api/products', wrap((req, res) => {
+  const { search, category, sort, maxPrice } = req.query;
+  const where = ['p.is_active = 1'];
+  const params = [];
+  if (search) { where.push('(p.name LIKE ? OR p.description LIKE ?)'); params.push(`%${search}%`, `%${search}%`); }
+  if (category) { where.push('p.category_id = ?'); params.push(Number(category)); }
+  if (maxPrice) { where.push('p.price <= ?'); params.push(Number(maxPrice)); }
+  const order = {
+    price_asc: 'p.price ASC', price_desc: 'p.price DESC',
+    popular: 'p.sold_count DESC', rating: 'avg_rating DESC',
+  }[sort] || 'p.created_at DESC, p.id DESC';
+  const products = db.prepare(
+    `${productSelect} WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT 100`
+  ).all(...params);
+  res.json({ products });
+}));
+
+app.get('/api/products/:id', wrap((req, res) => {
+  const product = db.prepare(`${productSelect} WHERE p.id = ?`).get(req.params.id);
+  if (!product) return bad(res, 'Product not found', 404);
+  const reviews = db.prepare(`
+    SELECT r.*, u.name AS customer_name FROM reviews r
+    JOIN users u ON u.id = r.customer_id
+    WHERE r.product_id = ? ORDER BY r.created_at DESC`).all(req.params.id);
+  const related = db.prepare(
+    `${productSelect} WHERE p.category_id = ? AND p.id != ? AND p.is_active = 1 LIMIT 4`
+  ).all(product.category_id, product.id);
+  res.json({ product, reviews, related });
+}));
+
+// ------------------------------------------------------- seller products
+app.get('/api/seller/products', auth, requireRole('seller', 'admin'), wrap((req, res) => {
+  const products = req.user.role === 'admin'
+    ? db.prepare(`${productSelect} ORDER BY p.id DESC`).all()
+    : db.prepare(`${productSelect} WHERE p.seller_id = ? ORDER BY p.id DESC`).all(req.user.id);
+  res.json({ products });
+}));
+
+function validateProduct(body) {
+  const { name, price, stock, category_id } = body || {};
+  if (!name || !String(name).trim()) return 'Product name is required';
+  if (!Number.isInteger(price) || price < 0) return 'Price must be a whole number of taka';
+  if (!Number.isInteger(stock) || stock < 0) return 'Stock must be a whole number';
+  if (!category_id) return 'Category is required';
+  return null;
+}
+
+app.post('/api/seller/products', auth, requireRole('seller', 'admin'), wrap((req, res) => {
+  const error = validateProduct(req.body);
+  if (error) return bad(res, error);
+  const b = req.body;
+  const info = db.prepare(`
+    INSERT INTO products (seller_id, category_id, name, description, price, compare_price, stock, emoji, color)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    req.user.id, b.category_id, b.name.trim(), (b.description || '').trim(),
+    b.price, b.compare_price || 0, b.stock, b.emoji || '🛍️', b.color || '#f1f5f9');
+  audit(req.user.id, 'product.create', b.name);
+  res.status(201).json({ product: db.prepare(`${productSelect} WHERE p.id = ?`).get(info.lastInsertRowid) });
+}));
+
+app.put('/api/seller/products/:id', auth, requireRole('seller', 'admin'), wrap((req, res) => {
+  const existing = db.prepare('SELECT * FROM products WHERE id = ?').get(req.params.id);
+  if (!existing) return bad(res, 'Product not found', 404);
+  if (req.user.role !== 'admin' && existing.seller_id !== req.user.id) return bad(res, 'Not your product', 403);
+  const error = validateProduct(req.body);
+  if (error) return bad(res, error);
+  const b = req.body;
+  db.prepare(`
+    UPDATE products SET category_id = ?, name = ?, description = ?, price = ?,
+      compare_price = ?, stock = ?, emoji = ?, color = ?, is_active = ?
+    WHERE id = ?`).run(
+    b.category_id, b.name.trim(), (b.description || '').trim(), b.price,
+    b.compare_price || 0, b.stock, b.emoji || '🛍️', b.color || '#f1f5f9',
+    b.is_active === 0 ? 0 : 1, req.params.id);
+  audit(req.user.id, 'product.update', b.name);
+  res.json({ product: db.prepare(`${productSelect} WHERE p.id = ?`).get(req.params.id) });
+}));
+
+app.delete('/api/seller/products/:id', auth, requireRole('seller', 'admin'), wrap((req, res) => {
+  const existing = db.prepare('SELECT * FROM products WHERE id = ?').get(req.params.id);
+  if (!existing) return bad(res, 'Product not found', 404);
+  if (req.user.role !== 'admin' && existing.seller_id !== req.user.id) return bad(res, 'Not your product', 403);
+  db.prepare('UPDATE products SET is_active = 0 WHERE id = ?').run(req.params.id);
+  audit(req.user.id, 'product.deactivate', existing.name);
+  res.json({ ok: true });
+}));
+
+// ---------------------------------------------------------------- orders
+function orderWithItems(order) {
+  const items = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(order.id);
+  return { ...order, items };
+}
+
+app.post('/api/orders', auth, wrap((req, res) => {
+  const { items, address, phone, payment_method, coupon_code } = req.body || {};
+  if (!Array.isArray(items) || items.length === 0) return bad(res, 'Cart is empty');
+  if (!address || !phone) return bad(res, 'Delivery address and phone are required');
+
+  const createOrder = db.transaction(() => {
+    let subtotal = 0;
+    const lines = [];
+    for (const item of items) {
+      const product = db.prepare('SELECT * FROM products WHERE id = ? AND is_active = 1').get(item.product_id);
+      if (!product) throw new Error(`Product ${item.product_id} is not available`);
+      const qty = Number(item.quantity);
+      if (!Number.isInteger(qty) || qty < 1) throw new Error('Invalid quantity');
+      if (product.stock < qty) throw new Error(`Only ${product.stock} left in stock: ${product.name}`);
+      subtotal += product.price * qty;
+      lines.push({ product, qty });
+    }
+    let discount = 0;
+    let coupon = '';
+    if (coupon_code) {
+      const row = db.prepare('SELECT * FROM coupons WHERE code = ? AND is_active = 1')
+        .get(String(coupon_code).toUpperCase());
+      if (!row) throw new Error('Coupon is not valid');
+      if (subtotal < row.min_subtotal) throw new Error(`Coupon needs a minimum order of ৳${row.min_subtotal}`);
+      discount = Math.floor((subtotal * row.percent) / 100);
+      coupon = row.code;
+    }
+    const deliveryFee = subtotal - discount >= 1000 ? 0 : 60;
+    const total = subtotal - discount + deliveryFee;
+    const payment = ['cod', 'bkash', 'nagad', 'card'].includes(payment_method) ? payment_method : 'cod';
+    const info = db.prepare(`
+      INSERT INTO orders (customer_id, subtotal, discount, delivery_fee, total, coupon_code,
+        payment_method, payment_status, address, phone)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      req.user.id, subtotal, discount, deliveryFee, total, coupon,
+      payment, payment === 'cod' ? 'unpaid' : 'paid', address.trim(), phone.trim());
+    const orderId = info.lastInsertRowid;
+    const insertItem = db.prepare(`
+      INSERT INTO order_items (order_id, product_id, seller_id, product_name, unit_price, quantity)
+      VALUES (?, ?, ?, ?, ?, ?)`);
+    const decStock = db.prepare(
+      'UPDATE products SET stock = stock - ?, sold_count = sold_count + ? WHERE id = ?');
+    for (const { product, qty } of lines) {
+      insertItem.run(orderId, product.id, product.seller_id, product.name, product.price, qty);
+      decStock.run(qty, qty, product.id);
+    }
+    return orderId;
+  });
+
+  let orderId;
+  try {
+    orderId = createOrder();
+  } catch (error) {
+    return bad(res, error.message);
+  }
+  audit(req.user.id, 'order.create', `#${orderId}`);
+  const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
+  res.status(201).json({ order: orderWithItems(order) });
+}));
+
+app.get('/api/orders/my', auth, wrap((req, res) => {
+  const orders = db.prepare('SELECT * FROM orders WHERE customer_id = ? ORDER BY id DESC').all(req.user.id);
+  res.json({ orders: orders.map(orderWithItems) });
+}));
+
+app.post('/api/orders/:id/cancel', auth, wrap((req, res) => {
+  const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(req.params.id);
+  if (!order) return bad(res, 'Order not found', 404);
+  if (order.customer_id !== req.user.id && req.user.role !== 'admin') return bad(res, 'Not your order', 403);
+  if (!['pending', 'confirmed'].includes(order.status)) return bad(res, 'This order can no longer be cancelled');
+  db.transaction(() => {
+    const items = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(order.id);
+    const restock = db.prepare('UPDATE products SET stock = stock + ?, sold_count = MAX(sold_count - ?, 0) WHERE id = ?');
+    for (const item of items) restock.run(item.quantity, item.quantity, item.product_id);
+    db.prepare("UPDATE orders SET status = 'cancelled' WHERE id = ?").run(order.id);
+  })();
+  audit(req.user.id, 'order.cancel', `#${order.id}`);
+  res.json({ ok: true });
+}));
+
+const STATUS_FLOW = ['pending', 'confirmed', 'shipped', 'delivered'];
+app.put('/api/orders/:id/status', auth, requireRole('seller', 'admin'), wrap((req, res) => {
+  const { status } = req.body || {};
+  const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(req.params.id);
+  if (!order) return bad(res, 'Order not found', 404);
+  if (req.user.role === 'seller') {
+    const mine = db.prepare('SELECT COUNT(*) AS n FROM order_items WHERE order_id = ? AND seller_id = ?')
+      .get(order.id, req.user.id).n;
+    if (!mine) return bad(res, 'This order has none of your products', 403);
+  }
+  const current = STATUS_FLOW.indexOf(order.status);
+  const next = STATUS_FLOW.indexOf(status);
+  if (next === -1 || next !== current + 1) {
+    return bad(res, `Order must move step by step: ${STATUS_FLOW.join(' → ')}`);
+  }
+  db.prepare('UPDATE orders SET status = ?, payment_status = ? WHERE id = ?')
+    .run(status, status === 'delivered' ? 'paid' : order.payment_status, order.id);
+  audit(req.user.id, 'order.status', `#${order.id} ${order.status} -> ${status}`);
+  res.json({ ok: true });
+}));
+
+// ------------------------------------------------- seller & admin panels
+app.get('/api/seller/dashboard', auth, requireRole('seller', 'admin'), wrap((req, res) => {
+  const sellerId = req.user.role === 'admin' ? null : req.user.id;
+  const sales = db.prepare(`
+    SELECT COALESCE(SUM(oi.unit_price * oi.quantity), 0) AS revenue,
+           COALESCE(SUM(oi.quantity), 0) AS units,
+           COUNT(DISTINCT oi.order_id) AS orders
+    FROM order_items oi JOIN orders o ON o.id = oi.order_id
+    WHERE o.status != 'cancelled' ${sellerId ? 'AND oi.seller_id = ?' : ''}`)
+    .get(...(sellerId ? [sellerId] : []));
+  const productCount = db.prepare(
+    `SELECT COUNT(*) AS n FROM products WHERE is_active = 1 ${sellerId ? 'AND seller_id = ?' : ''}`
+  ).get(...(sellerId ? [sellerId] : [])).n;
+  const lowStock = db.prepare(
+    `SELECT id, name, stock FROM products WHERE is_active = 1 AND stock <= 5 ${sellerId ? 'AND seller_id = ?' : ''} ORDER BY stock`
+  ).all(...(sellerId ? [sellerId] : []));
+  const recentOrders = db.prepare(`
+    SELECT DISTINCT o.* FROM orders o
+    JOIN order_items oi ON oi.order_id = o.id
+    ${sellerId ? 'WHERE oi.seller_id = ?' : ''} ORDER BY o.id DESC LIMIT 20`)
+    .all(...(sellerId ? [sellerId] : [])).map(orderWithItems);
+  res.json({
+    revenue: sales.revenue,
+    commission: Math.floor((sales.revenue * COMMISSION_PERCENT) / 100),
+    payout: sales.revenue - Math.floor((sales.revenue * COMMISSION_PERCENT) / 100),
+    units: sales.units, orders: sales.orders, productCount, lowStock, recentOrders,
+  });
+}));
+
+app.get('/api/admin/stats', auth, requireRole('admin'), wrap((req, res) => {
+  const one = (sql) => db.prepare(sql).get().n;
+  const revenue = db.prepare(
+    "SELECT COALESCE(SUM(total), 0) AS n FROM orders WHERE status != 'cancelled'").get().n;
+  const byStatus = db.prepare('SELECT status, COUNT(*) AS n FROM orders GROUP BY status').all();
+  const topProducts = db.prepare(
+    'SELECT name, sold_count, price FROM products ORDER BY sold_count DESC LIMIT 5').all();
+  const recentOrders = db.prepare('SELECT * FROM orders ORDER BY id DESC LIMIT 10').all().map(orderWithItems);
+  res.json({
+    users: one('SELECT COUNT(*) AS n FROM users'),
+    sellers: one("SELECT COUNT(*) AS n FROM users WHERE role = 'seller'"),
+    products: one('SELECT COUNT(*) AS n FROM products WHERE is_active = 1'),
+    orders: one('SELECT COUNT(*) AS n FROM orders'),
+    revenue, byStatus, topProducts, recentOrders,
+  });
+}));
+
+app.get('/api/admin/users', auth, requireRole('admin'), wrap((req, res) => {
+  res.json({ users: db.prepare(
+    'SELECT id, name, email, role, shop_name, phone, created_at FROM users ORDER BY id').all() });
+}));
+
+app.put('/api/admin/users/:id/role', auth, requireRole('admin'), wrap((req, res) => {
+  const { role } = req.body || {};
+  if (!['customer', 'seller', 'admin'].includes(role)) return bad(res, 'Invalid role');
+  if (Number(req.params.id) === req.user.id) return bad(res, 'You cannot change your own role');
+  db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, req.params.id);
+  audit(req.user.id, 'user.role', `${req.params.id} -> ${role}`);
+  res.json({ ok: true });
+}));
+
+app.get('/api/coupons', auth, requireRole('admin'), wrap((req, res) => {
+  res.json({ coupons: db.prepare('SELECT * FROM coupons ORDER BY id').all() });
+}));
+app.post('/api/coupons', auth, requireRole('admin'), wrap((req, res) => {
+  const { code, percent, min_subtotal } = req.body || {};
+  if (!code || !Number.isInteger(percent)) return bad(res, 'Code and percent are required');
+  try {
+    db.prepare('INSERT INTO coupons (code, percent, min_subtotal) VALUES (?, ?, ?)')
+      .run(String(code).toUpperCase(), percent, min_subtotal || 0);
+  } catch { return bad(res, 'Coupon code already exists'); }
+  res.status(201).json({ ok: true });
+}));
+
+// ------------------------------------------------------- reviews/wishlist
+app.post('/api/products/:id/reviews', auth, wrap((req, res) => {
+  const { rating, comment } = req.body || {};
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5) return bad(res, 'Rating must be 1-5');
+  const bought = db.prepare(`
+    SELECT COUNT(*) AS n FROM order_items oi JOIN orders o ON o.id = oi.order_id
+    WHERE oi.product_id = ? AND o.customer_id = ? AND o.status = 'delivered'`)
+    .get(req.params.id, req.user.id).n;
+  if (!bought) return bad(res, 'Only customers who received this product can review it', 403);
+  db.prepare(`
+    INSERT INTO reviews (product_id, customer_id, rating, comment) VALUES (?, ?, ?, ?)
+    ON CONFLICT(product_id, customer_id) DO UPDATE SET rating = excluded.rating, comment = excluded.comment`)
+    .run(req.params.id, req.user.id, rating, (comment || '').trim());
+  res.status(201).json({ ok: true });
+}));
+
+app.get('/api/wishlist', auth, wrap((req, res) => {
+  const products = db.prepare(`
+    ${productSelect} JOIN wishlist w ON w.product_id = p.id WHERE w.customer_id = ?`)
+    .all(req.user.id);
+  res.json({ products });
+}));
+app.post('/api/wishlist/:productId', auth, wrap((req, res) => {
+  db.prepare('INSERT OR IGNORE INTO wishlist (customer_id, product_id) VALUES (?, ?)')
+    .run(req.user.id, req.params.productId);
+  res.json({ ok: true });
+}));
+app.delete('/api/wishlist/:productId', auth, wrap((req, res) => {
+  db.prepare('DELETE FROM wishlist WHERE customer_id = ? AND product_id = ?')
+    .run(req.user.id, req.params.productId);
+  res.json({ ok: true });
+}));
+
+// ------------------------------------------------------------ static app
+const distDir = path.join(__dirname, '..', 'dist');
+app.use(express.static(distDir));
+app.use((req, res) => {
+  if (req.path.startsWith('/api/')) return bad(res, 'Not found', 404);
+  res.sendFile(path.join(distDir, 'index.html'), (error) => {
+    if (error) res.status(200).send('BazaarBD API is running. Build the frontend with: npm run build');
+  });
+});
+
+if (require.main === module) {
+  app.listen(PORT, () => console.log(`BazaarBD চলছে: http://localhost:${PORT}`));
+}
+
+module.exports = app;
