@@ -479,6 +479,25 @@ app.post('/api/notifications/read-all', auth, wrap((req, res) => {
   res.json({ ok: true });
 }));
 
+
+app.post('/api/newsletter', wrap((req, res) => {
+  const email = String((req.body || {}).email || '').trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return bad(res, 'Valid email is required');
+  db.prepare('INSERT OR IGNORE INTO newsletter (email) VALUES (?)').run(email);
+  res.status(201).json({ ok: true, message: 'Subscribed! Offers will reach your inbox.' });
+}));
+
+app.get('/api/stats', wrap((req, res) => {
+  const one = (sql) => db.prepare(sql).get().n;
+  res.json({
+    products: one('SELECT COUNT(*) AS n FROM products WHERE is_active = 1'),
+    sellers: one("SELECT COUNT(*) AS n FROM users WHERE role = 'seller'"),
+    orders: one('SELECT COUNT(*) AS n FROM orders'),
+    sold: one('SELECT COALESCE(SUM(sold_count), 0) AS n FROM products'),
+    reviews: one('SELECT COUNT(*) AS n FROM reviews'),
+  });
+}));
+
 // ------------------------------------------------------------ static app
 const distDir = path.join(__dirname, '..', 'dist');
 app.use(express.static(distDir));

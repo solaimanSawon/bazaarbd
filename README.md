@@ -46,7 +46,7 @@ and an admin oversees the whole platform.
   their own products and orders
 - Passwords hashed with bcrypt; sessions via signed JWTs
 - Audit log for registrations, product changes, orders and role changes
-- 28 end-to-end smoke tests covering auth, checkout math, stock movement,
+- 31 end-to-end smoke tests covering auth, checkout math, stock movement,
   status flow, review gating and dashboards (`npm test`)
 
 ## Run locally

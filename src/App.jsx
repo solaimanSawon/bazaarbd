@@ -42,6 +42,14 @@ export default function App() {
   const [recent, setRecent] = useState(() => JSON.parse(localStorage.getItem('bazaarbd-recent') || '[]'));
   const [unread, setUnread] = useState(0);
   const [shopData, setShopData] = useState(null);
+  const [quickView, setQuickView] = useState(null);
+  const [compare, setCompare] = useState([]);
+  const [showCompare, setShowCompare] = useState(false);
+  const [cartOpen, setCartOpen] = useState(false);
+  const [dark, setDark] = useState(() => localStorage.getItem('bazaarbd-dark') === '1');
+  const [suggestions, setSuggestions] = useState([]);
+  const [siteStats, setSiteStats] = useState(null);
+  const [newsletterEmail, setNewsletterEmail] = useState('');
 
   const notify = (msg) => { setToast(msg); setTimeout(() => setToast(''), 2600); };
 
@@ -62,7 +70,20 @@ export default function App() {
   };
 
   useEffect(() => {
+    document.body.classList.toggle('dark', dark);
+    localStorage.setItem('bazaarbd-dark', dark ? '1' : '0');
+  }, [dark]);
+  useEffect(() => {
+    if (search.trim().length < 2) { setSuggestions([]); return; }
+    const t = setTimeout(() => {
+      api(`/api/products?search=${encodeURIComponent(search.trim())}`)
+        .then((d) => setSuggestions(d.products.slice(0, 5))).catch(() => {});
+    }, 250);
+    return () => clearTimeout(t);
+  }, [search]);
+  useEffect(() => {
     api('/api/products?sort=discount').then((d) => setFlash(d.products.slice(0, 6))).catch(() => {});
+    api('/api/stats').then(setSiteStats).catch(() => {});
     const t = setInterval(() => setBanner((b) => (b + 1) % 3), 4500);
     return () => clearInterval(t);
   }, []);
@@ -128,6 +149,14 @@ export default function App() {
   };
 
   const go = (v) => { setView(v); window.scrollTo(0, 0); };
+  const toggleCompare = (product) => {
+    setCompare((prev) => {
+      if (prev.some((x) => x.id === product.id)) return prev.filter((x) => x.id !== product.id);
+      if (prev.length >= 3) { notify('Compare up to 3 products'); return prev; }
+      notify('Added to compare');
+      return [...prev, product];
+    });
+  };
 
   return (
     <div>
@@ -145,6 +174,16 @@ export default function App() {
           <input placeholder="Search for products, brands and shops" value={search}
             onChange={(e) => { setSearch(e.target.value); setView('shop'); }} />
           <button className="search-btn" onClick={() => go('shop')}>🔍</button>
+          {suggestions.length > 0 && view === 'shop' && (
+            <div className="suggestions">
+              {suggestions.map((p) => (
+                <button key={p.id} onClick={() => { setSuggestions([]); openDetail(p.id); }}>
+                  {p.image_url && <img src={p.image_url} alt="" />}
+                  <span>{p.name}</span><b>{taka(p.price)}</b>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
         <nav>
           {user && <button onClick={() => go('orders')}>📦 Orders</button>}
@@ -157,7 +196,8 @@ export default function App() {
           {user && (user.role === 'seller' || user.role === 'admin') &&
             <button onClick={() => go('seller')}>Seller Centre</button>}
           {user && user.role === 'admin' && <button onClick={() => go('admin')}>Admin</button>}
-          <button className="cartbtn" onClick={() => go('cart')}>
+          <button onClick={() => setDark(!dark)} title="Dark mode">{dark ? '☀️' : '🌙'}</button>
+          <button className="cartbtn" onClick={() => setCartOpen(true)}>
             🛒{cartCount > 0 && <b className="badge">{cartCount}</b>}
           </button>
           {user
@@ -215,7 +255,7 @@ export default function App() {
               <div className="flash-grid">
                 {flash.map((p) => (
                   <ProductCard key={p.id} p={p} openDetail={openDetail}
-                    addToCart={addToCart} toggleWish={toggleWish} wishlist={wishlist} compact />
+                    addToCart={addToCart} toggleWish={toggleWish} wishlist={wishlist} compact onQuick={setQuickView} onCompare={toggleCompare} compare={compare} />
                 ))}
               </div>
             </section>
@@ -267,7 +307,7 @@ export default function App() {
               <section className="grid">
                 {products.map((p) => (
                   <ProductCard key={p.id} p={p} openDetail={openDetail}
-                    addToCart={addToCart} toggleWish={toggleWish} wishlist={wishlist} />
+                    addToCart={addToCart} toggleWish={toggleWish} wishlist={wishlist} onQuick={setQuickView} onCompare={toggleCompare} compare={compare} />
                 ))}
               </section>
             )}
@@ -278,11 +318,61 @@ export default function App() {
               <div className="flash-grid">
                 {recent.map((p) => (
                   <ProductCard key={p.id} p={p} openDetail={openDetail}
-                    addToCart={addToCart} toggleWish={toggleWish} wishlist={wishlist} compact />
+                    addToCart={addToCart} toggleWish={toggleWish} wishlist={wishlist} compact onQuick={setQuickView} onCompare={toggleCompare} compare={compare} />
                 ))}
               </div>
             </section>
           )}
+
+          <section className="brands">
+            <span>SONY</span><span>SAMSUNG</span><span>XIAOMI</span><span>LG</span>
+            <span>HP</span><span>DELL</span><span>NIKE</span><span>ADIDAS</span>
+          </section>
+
+          {siteStats && (
+            <section className="site-stats">
+              <div><b>{siteStats.products}+</b><span>Products</span></div>
+              <div><b>{siteStats.sellers}</b><span>Verified sellers</span></div>
+              <div><b>{siteStats.sold.toLocaleString()}+</b><span>Items sold</span></div>
+              <div><b>64</b><span>Districts served</span></div>
+            </section>
+          )}
+
+          <section className="testimonials">
+            <h2>What our customers say</h2>
+            <div className="testi-grid">
+              {[
+                ['★★★★★', 'Ordered earbuds on Monday, delivered Wednesday. Packaging and quality both excellent.', 'Tanvir H. — Dhaka'],
+                ['★★★★★', 'Cash on delivery makes it so easy. The seller answered my question within an hour.', 'Sharmin A. — Chattogram'],
+                ['★★★★☆', 'Best price I found for the smart watch, and the flash sale discount was real.', 'Rifat K. — Sylhet'],
+              ].map(([stars, text, who]) => (
+                <figure key={who} className="testi">
+                  <div className="testi-stars">{stars}</div>
+                  <blockquote>{text}</blockquote>
+                  <figcaption>{who}</figcaption>
+                </figure>
+              ))}
+            </div>
+          </section>
+
+          <section className="newsletter">
+            <div>
+              <h2>Get offers in your inbox</h2>
+              <p>Flash sales, new arrivals and member-only coupons. No spam.</p>
+            </div>
+            <div className="newsletter-form">
+              <input type="email" placeholder="Your email address" value={newsletterEmail}
+                onChange={(e) => setNewsletterEmail(e.target.value)} />
+              <button onClick={async () => {
+                try {
+                  const d = await api('/api/newsletter', {
+                    method: 'POST', body: JSON.stringify({ email: newsletterEmail }),
+                  });
+                  notify(d.message); setNewsletterEmail('');
+                } catch (e) { notify(e.message); }
+              }}>Subscribe</button>
+            </div>
+          </section>
         </main>
       )}
 
@@ -299,16 +389,35 @@ export default function App() {
       {view === 'login' && <Auth setUser={setUser} go={go} notify={notify} />}
       {view === 'orders' && user && <MyOrders notify={notify} />}
       {view === 'wishlist' && user && (
-        <Wishlist openDetail={openDetail} addToCart={addToCart} toggleWish={toggleWish} wishlist={wishlist} />
+        <Wishlist openDetail={openDetail} addToCart={addToCart} toggleWish={toggleWish} wishlist={wishlist} onQuick={setQuickView} onCompare={toggleCompare} compare={compare} />
       )}
       {view === 'seller' && user && <SellerPanel user={user} categories={categories} notify={notify} />}
       {view === 'admin' && user && user.role === 'admin' && <AdminPanel notify={notify} />}
       {view === 'shopPage' && shopData && (
         <ShopPage data={shopData} openDetail={openDetail} addToCart={addToCart}
-          toggleWish={toggleWish} wishlist={wishlist} />
+          toggleWish={toggleWish} wishlist={wishlist} onQuick={setQuickView} onCompare={toggleCompare} compare={compare} />
       )}
       {view === 'notifications' && user && <Notifications notify={notify} />}
 
+      {quickView && (
+        <QuickView p={quickView} close={() => setQuickView(null)}
+          addToCart={addToCart} openDetail={(id) => { setQuickView(null); openDetail(id); }} />
+      )}
+      {compare.length > 0 && (
+        <div className="compare-bar">
+          <span>⚖ Compare ({compare.length}/3): {compare.map((c) => c.name.split(' ').slice(0, 2).join(' ')).join(' · ')}</span>
+          <button className="primary small" disabled={compare.length < 2}
+            onClick={() => setShowCompare(true)}>Compare now</button>
+          <button className="ghost small" onClick={() => setCompare([])}>Clear</button>
+        </div>
+      )}
+      {showCompare && <CompareModal items={compare} close={() => setShowCompare(false)}
+        addToCart={addToCart} />}
+      {cartOpen && (
+        <CartDrawer cart={cart} setCart={setCart} cartTotal={cartTotal}
+          close={() => setCartOpen(false)} go={(v) => { setCartOpen(false); go(v); }} user={user} />
+      )}
+      <button className="to-top" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}>↑</button>
       <footer className="site-footer">
         <div className="footer-grid">
           <div>
@@ -937,7 +1046,7 @@ function AdminPanel({ notify }) {
   );
 }
 
-function ProductCard({ p, openDetail, addToCart, toggleWish, wishlist, compact }) {
+function ProductCard({ p, openDetail, addToCart, toggleWish, wishlist, compact, onQuick, onCompare, compare = [] }) {
   const off = p.compare_price > p.price
     ? Math.round((1 - p.price / p.compare_price) * 100) : 0;
   const soldPct = Math.min(100, Math.round((p.sold_count / (p.sold_count + p.stock + 1)) * 100));
@@ -948,6 +1057,13 @@ function ProductCard({ p, openDetail, addToCart, toggleWish, wishlist, compact }
           ? <img src={p.image_url} alt={p.name} loading="lazy" />
           : <span>{p.emoji}</span>}
         {off > 0 && <b className="off">-{off}%</b>}
+        <div className="card-tools">
+          {onQuick && <button title="Quick view" onClick={(e) => { e.stopPropagation(); onQuick(p); }}>👁</button>}
+          {onCompare && (
+            <button title="Compare" className={compare.some((c) => c.id === p.id) ? 'tool-active' : ''}
+              onClick={(e) => { e.stopPropagation(); onCompare(p); }}>⚖</button>
+          )}
+        </div>
       </div>
       <div className="card-body">
         <h3 onClick={() => openDetail(p.id)}>{p.name}</h3>
@@ -1016,7 +1132,7 @@ function ShopPage({ data, openDetail, addToCart, toggleWish, wishlist }) {
       <div className="grid">
         {products.map((p) => (
           <ProductCard key={p.id} p={p} openDetail={openDetail}
-            addToCart={addToCart} toggleWish={toggleWish} wishlist={wishlist} />
+            addToCart={addToCart} toggleWish={toggleWish} wishlist={wishlist} onQuick={setQuickView} onCompare={toggleCompare} compare={compare} />
         ))}
       </div>
     </main>
@@ -1066,4 +1182,126 @@ function printInvoice(order) {
     <script>window.print()</script></body></html>`;
   const win = window.open('', '_blank');
   if (win) { win.document.write(html); win.document.close(); }
+}
+
+function QuickView({ p, close, addToCart, openDetail }) {
+  return (
+    <div className="modal-backdrop" onClick={close}>
+      <div className="modal quick" onClick={(e) => e.stopPropagation()}>
+        <button className="modal-close" onClick={close}>✕</button>
+        <div className="quick-grid">
+          <div className="quick-img" style={{ background: p.color }}>
+            {p.image_url ? <img src={p.image_url} alt={p.name} /> : <span>{p.emoji}</span>}
+          </div>
+          <div>
+            <small>{p.category_name} · {p.shop_name}</small>
+            <h2>{p.name}</h2>
+            <div className="rating">★ {Number(p.avg_rating || 0).toFixed(1)} ({p.review_count || 0} reviews) · {p.sold_count} sold</div>
+            <div className="price-row big"><b>{taka(p.price)}</b>
+              {p.compare_price > p.price && <s>{taka(p.compare_price)}</s>}</div>
+            <p>{p.description}</p>
+            <p className={p.stock <= 5 ? 'stock low' : 'stock'}>
+              {p.stock === 0 ? 'Out of stock' : `${p.stock} in stock`} · 🚚 Free delivery over ৳1,000
+            </p>
+            <div className="buy-row">
+              <button className="primary" disabled={p.stock === 0}
+                onClick={() => { addToCart(p); close(); }}>Add to Cart</button>
+              <button className="ghost" onClick={() => openDetail(p.id)}>Full details</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function CompareModal({ items, close, addToCart }) {
+  const rows = [
+    ['Price', (p) => taka(p.price)],
+    ['Regular price', (p) => p.compare_price > p.price ? taka(p.compare_price) : '—'],
+    ['Rating', (p) => `★ ${Number(p.avg_rating || 0).toFixed(1)} (${p.review_count || 0})`],
+    ['Sold', (p) => p.sold_count],
+    ['Stock', (p) => p.stock],
+    ['Seller', (p) => p.shop_name],
+    ['Category', (p) => p.category_name],
+  ];
+  return (
+    <div className="modal-backdrop" onClick={close}>
+      <div className="modal compare" onClick={(e) => e.stopPropagation()}>
+        <button className="modal-close" onClick={close}>✕</button>
+        <h2>Compare products</h2>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr><th></th>{items.map((p) => (
+                <th key={p.id}>
+                  {p.image_url && <img className="compare-img" src={p.image_url} alt={p.name} />}
+                  <div>{p.name}</div>
+                </th>
+              ))}</tr>
+            </thead>
+            <tbody>
+              {rows.map(([label, get]) => (
+                <tr key={label}><td><b>{label}</b></td>
+                  {items.map((p) => <td key={p.id}>{get(p)}</td>)}</tr>
+              ))}
+              <tr><td></td>{items.map((p) => (
+                <td key={p.id}>
+                  <button className="primary small" disabled={p.stock === 0}
+                    onClick={() => addToCart(p)}>Add to Cart</button>
+                </td>
+              ))}</tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function CartDrawer({ cart, setCart, cartTotal, close, go, user }) {
+  const setQty = (id, qty) => setCart(cart
+    .map((i) => i.id === id ? { ...i, quantity: Math.max(0, Math.min(qty, i.stock)) } : i)
+    .filter((i) => i.quantity > 0));
+  return (
+    <div className="modal-backdrop" onClick={close}>
+      <aside className="cart-drawer" onClick={(e) => e.stopPropagation()}>
+        <div className="section-head">
+          <h2>🛒 Your Cart ({cart.reduce((s, i) => s + i.quantity, 0)})</h2>
+          <button className="modal-close static" onClick={close}>✕</button>
+        </div>
+        {cart.length === 0 && <p className="empty">Cart is empty. Add something you like!</p>}
+        {cart.map((i) => (
+          <div key={i.id} className="drawer-row">
+            {i.image_url
+              ? <img src={i.image_url} alt={i.name} />
+              : <span className="cart-emoji">{i.emoji}</span>}
+            <div className="grow">
+              <b>{i.name}</b>
+              <div className="price-row"><b>{taka(i.price * i.quantity)}</b></div>
+              <div className="qty">
+                <button onClick={() => setQty(i.id, i.quantity - 1)}>−</button>
+                <span>{i.quantity}</span>
+                <button onClick={() => setQty(i.id, i.quantity + 1)}>+</button>
+              </div>
+            </div>
+          </div>
+        ))}
+        {cart.length > 0 && (
+          <div className="drawer-foot">
+            <div className="order-item"><span>Subtotal</span><b>{taka(cartTotal)}</b></div>
+            <div className="order-item"><span>Delivery</span>
+              <b>{cartTotal >= 1000 ? 'FREE' : taka(60)}</b></div>
+            {cartTotal < 1000 && (
+              <small>Add {taka(1000 - cartTotal)} more for free delivery</small>
+            )}
+            <button className="primary big-btn" onClick={() => go(user ? 'checkout' : 'login')}>
+              {user ? 'Checkout' : 'Login to checkout'}
+            </button>
+            <button className="ghost big-btn" onClick={() => go('cart')}>View full cart</button>
+          </div>
+        )}
+      </aside>
+    </div>
+  );
 }

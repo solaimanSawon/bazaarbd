@@ -137,6 +137,13 @@ async function main() {
     const filtered = await call('GET', '/api/products?minPrice=1000&maxPrice=2000&inStock=1&sort=discount');
     check('price and stock filters work',
       filtered.data.products.every((x) => x.price >= 1000 && x.price <= 2000 && x.stock > 0));
+
+    const statsPublic = await call('GET', '/api/stats');
+    check('public stats load', statsPublic.data.products >= 10 && statsPublic.data.sold > 0);
+    const sub = await call('POST', '/api/newsletter', { email: 'reader@example.com' });
+    check('newsletter subscribe works', sub.status === 201);
+    const subBad = await call('POST', '/api/newsletter', { email: 'not-an-email' });
+    check('newsletter rejects bad email', subBad.status === 400);
   } finally {
     server.kill();
   }
