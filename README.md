@@ -23,6 +23,7 @@ and an admin oversees the whole platform.
 - Product details with reviews, ratings and related products
 - Cart, wishlist, coupons (try `WELCOME10`), free delivery over ৳1,000
 - Checkout with COD, bKash, Nagad or card; order tracking; order cancellation
+- Google social login (OAuth 2.0) alongside email/password accounts
 - Reviews restricted to customers who actually received the product
 - Product Q&A with seller answers, seller shop pages, order notifications
 - Printable invoices for every order
