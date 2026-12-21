@@ -840,11 +840,6 @@ function Auth({ setUser, go, notify }) {
           onClick={(e) => { if (!providers.google) { e.preventDefault(); notify('Google login is being set up'); } }}>
           <span className="g-logo">G</span> Continue with Google
         </a>
-        <a className={providers.facebook ? 'social-btn facebook' : 'social-btn facebook disabled'}
-          href={providers.facebook ? '/api/auth/facebook' : undefined}
-          onClick={(e) => { if (!providers.facebook) { e.preventDefault(); notify('Facebook login is being set up'); } }}>
-          <span className="f-logo">f</span> Continue with Facebook
-        </a>
       </div>
       <div className="or-divider"><span>or with email</span></div>
       {mode === 'register' && <>
