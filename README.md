@@ -1,5 +1,7 @@
 # BazaarBD — Multi-vendor E-commerce Marketplace
 
+**▶ Live Demo: [https://bazaarbd-o49i.onrender.com](https://bazaarbd-o49i.onrender.com)**
+
 A full-stack e-commerce marketplace for Bangladesh where multiple sellers run
 their own shops, customers order with Cash on Delivery / bKash / Nagad / card,
 and an admin oversees the whole platform.
