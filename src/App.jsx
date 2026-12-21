@@ -1,6 +1,18 @@
 import { useEffect, useMemo, useState } from 'react';
 
-const taka = (n) => '৳' + Number(n || 0).toLocaleString('en-IN');
+const taka = (n) => (localStorage.getItem('bazaarbd-currency') === 'USD'
+  ? '$' + (Number(n || 0) / 122).toFixed(2)
+  : '৳' + Number(n || 0).toLocaleString('en-IN'));
+const lang = () => localStorage.getItem('bazaarbd-lang') || 'en';
+const T = {
+  en: { shop: 'Shop', orders: 'Orders', wishlist: 'Wishlist', login: 'Login', signup: 'Sign Up',
+    flash: 'Flash Sale', just: 'Just For You', add: 'Add to Cart', search: 'Search for products, brands and shops',
+    deliver: 'Deliver to', deal: 'Deal of the Day', loadMore: 'Load more products' },
+  bn: { shop: 'দোকান', orders: 'অর্ডার', wishlist: 'পছন্দের তালিকা', login: 'লগইন', signup: 'সাইন আপ',
+    flash: 'ফ্ল্যাশ সেল', just: 'শুধু আপনার জন্য', add: 'কার্টে যোগ করুন', search: 'পণ্য, ব্র্যান্ড ও দোকান খুঁজুন',
+    deliver: 'ডেলিভারি এলাকা', deal: 'আজকের সেরা অফার', loadMore: 'আরও পণ্য দেখুন' },
+};
+const t = (k) => (T[lang()] || T.en)[k] || k;
 const DEMO = [
   ['Customer', 'customer@bazaarbd.demo', 'Customer@123'],
   ['Seller', 'seller@bazaarbd.demo', 'Seller@123'],
@@ -50,6 +62,10 @@ export default function App() {
   const [suggestions, setSuggestions] = useState([]);
   const [siteStats, setSiteStats] = useState(null);
   const [newsletterEmail, setNewsletterEmail] = useState('');
+  const [currency, setCurrency] = useState(() => localStorage.getItem('bazaarbd-currency') || 'BDT');
+  const [language, setLanguage] = useState(lang);
+  const [city, setCity] = useState(() => localStorage.getItem('bazaarbd-city') || 'Dhaka');
+  const [visibleCount, setVisibleCount] = useState(8);
 
   const notify = (msg) => { setToast(msg); setTimeout(() => setToast(''), 2600); };
 
@@ -92,7 +108,7 @@ export default function App() {
     else setUnread(0);
   }, [user, view]);
   useEffect(() => { api('/api/categories').then((d) => setCategories(d.categories)).catch(() => {}); }, []);
-  useEffect(() => { loadProducts(); }, [search, category, sort, priceRange, inStockOnly, minRating]);
+  useEffect(() => { setVisibleCount(8); loadProducts(); }, [search, category, sort, priceRange, inStockOnly, minRating]);
   useEffect(() => { localStorage.setItem('bazaarbd-cart', JSON.stringify(cart)); }, [cart]);
   useEffect(() => {
     if (user) api('/api/wishlist').then((d) => setWishlist(d.products.map((p) => p.id))).catch(() => {});
@@ -159,19 +175,35 @@ export default function App() {
   };
 
   return (
-    <div>
+    <div key={`${currency}-${language}-${city}`}>
       <div className="top-strip">
-        <span>🇧🇩 Delivering all over Bangladesh</span>
+        <span className="deliver-to">📍 {t('deliver')}
+          <select value={city} onChange={(e) => { setCity(e.target.value); localStorage.setItem('bazaarbd-city', e.target.value); }}>
+            {['Dhaka', 'Chattogram', 'Khulna', 'Rajshahi', 'Sylhet', 'Barishal', 'Rangpur', 'Mymensingh'].map((c) => (
+              <option key={c} value={c}>{c}</option>
+            ))}
+          </select>
+        </span>
         <span className="top-links">
           <button onClick={() => go('shop')}>Sell on BazaarBD</button>
           <button onClick={() => user ? go('orders') : go('login')}>Track Order</button>
           <span>Help: 16247</span>
+          <select className="strip-select" value={currency} onChange={(e) => {
+            setCurrency(e.target.value); localStorage.setItem('bazaarbd-currency', e.target.value);
+          }}>
+            <option value="BDT">৳ BDT</option><option value="USD">$ USD</option>
+          </select>
+          <select className="strip-select" value={language} onChange={(e) => {
+            setLanguage(e.target.value); localStorage.setItem('bazaarbd-lang', e.target.value);
+          }}>
+            <option value="en">EN</option><option value="bn">বাংলা</option>
+          </select>
         </span>
       </div>
       <header className="topbar">
         <button className="brand" onClick={() => go('shop')}>bazaar<span>bd</span></button>
         <div className="searchbox">
-          <input placeholder="Search for products, brands and shops" value={search}
+          <input placeholder={t('search')} value={search}
             onChange={(e) => { setSearch(e.target.value); setView('shop'); }} />
           <button className="search-btn" onClick={() => go('shop')}>🔍</button>
           {suggestions.length > 0 && view === 'shop' && (
@@ -186,8 +218,8 @@ export default function App() {
           )}
         </div>
         <nav>
-          {user && <button onClick={() => go('orders')}>📦 Orders</button>}
-          {user && <button onClick={() => go('wishlist')}>♥ Wishlist</button>}
+          {user && <button onClick={() => go('orders')}>📦 {t('orders')}</button>}
+          {user && <button onClick={() => go('wishlist')}>♥ {t('wishlist')}</button>}
           {user && (
             <button className="bell" onClick={() => go('notifications')}>
               🔔{unread > 0 && <b className="badge">{unread}</b>}
@@ -203,12 +235,21 @@ export default function App() {
           {user
             ? <><span className="hello">Hi, {user.name.split(' ')[0]}</span>
                 <button onClick={logout}>Logout</button></>
-            : <><button onClick={() => go('login')}>Login</button>
-                <button className="signup-btn" onClick={() => go('login')}>Sign Up</button></>}
+            : <><button onClick={() => go('login')}>{t('login')}</button>
+                <button className="signup-btn" onClick={() => go('login')}>{t('signup')}</button></>}
         </nav>
       </header>
       <div className="cat-strip">
-        <button className={!category ? 'active' : ''} onClick={() => { setCategory(''); go('shop'); }}>All Categories</button>
+        <span className="mega-wrap">
+          <button className={!category ? 'active' : ''} onClick={() => { setCategory(''); go('shop'); }}>☰ All Categories</button>
+          <span className="mega-menu">
+            {categories.map((c) => (
+              <button key={c.id} onClick={() => { setCategory(c.id); go('shop'); }}>
+                <span>{c.icon}</span>{c.name}<small>Shop now →</small>
+              </button>
+            ))}
+          </span>
+        </span>
         {categories.map((c) => (
           <button key={c.id} className={String(category) === String(c.id) ? 'active' : ''}
             onClick={() => { setCategory(c.id); go('shop'); }}>{c.icon} {c.name}</button>
@@ -248,7 +289,7 @@ export default function App() {
           {flash.length > 0 && !search && !category && (
             <section className="flash">
               <div className="flash-head">
-                <h2>⚡ Flash Sale</h2>
+                <h2>⚡ {t('flash')}</h2>
                 <FlashCountdown />
                 <button className="link" onClick={() => setSort('discount')}>Shop all deals →</button>
               </div>
@@ -257,6 +298,29 @@ export default function App() {
                   <ProductCard key={p.id} p={p} openDetail={openDetail}
                     addToCart={addToCart} toggleWish={toggleWish} wishlist={wishlist} compact onQuick={setQuickView} onCompare={toggleCompare} compare={compare} />
                 ))}
+              </div>
+            </section>
+          )}
+
+
+          {flash[0] && !search && !category && (
+            <section className="deal-day">
+              <div className="deal-img" onClick={() => openDetail(flash[0].id)}>
+                {flash[0].image_url && <img src={flash[0].image_url} alt={flash[0].name} />}
+              </div>
+              <div className="deal-body">
+                <small>🔥 {t('deal')}</small>
+                <h2 onClick={() => openDetail(flash[0].id)}>{flash[0].name}</h2>
+                <p>{flash[0].description}</p>
+                <div className="price-row big"><b>{taka(flash[0].price)}</b>
+                  <s>{taka(flash[0].compare_price)}</s>
+                  <span className="deal-off">Save {taka(flash[0].compare_price - flash[0].price)}</span>
+                </div>
+                <FlashCountdown />
+                <div className="buy-row">
+                  <button className="buy-now" onClick={() => { addToCart(flash[0]); go('cart'); }}>Buy Now</button>
+                  <button className="primary" onClick={() => addToCart(flash[0])}>{t('add')}</button>
+                </div>
               </div>
             </section>
           )}
@@ -272,7 +336,7 @@ export default function App() {
           )}
 
           <div className="toolbar">
-            <h2 className="just-for-you">{search ? `Results for “${search}”` : 'Just For You'}</h2>
+            <h2 className="just-for-you">{search ? `Results for “${search}”` : t('just')}</h2>
             <div className="filters">
               <select value={priceRange} onChange={(e) => setPriceRange(e.target.value)}>
                 <option value="">Any price</option>
@@ -305,12 +369,19 @@ export default function App() {
             : products.length === 0 ? <p className="empty">No products found. Try another search or filter.</p>
             : (
               <section className="grid">
-                {products.map((p) => (
+                {products.slice(0, visibleCount).map((p) => (
                   <ProductCard key={p.id} p={p} openDetail={openDetail}
                     addToCart={addToCart} toggleWish={toggleWish} wishlist={wishlist} onQuick={setQuickView} onCompare={toggleCompare} compare={compare} />
                 ))}
               </section>
             )}
+          {products.length > visibleCount && (
+            <div className="load-more">
+              <button className="ghost" onClick={() => setVisibleCount(visibleCount + 8)}>
+                {t('loadMore')} ({products.length - visibleCount} more)
+              </button>
+            </div>
+          )}
 
           {recent.length > 0 && !search && (
             <section className="recent">
@@ -454,6 +525,16 @@ function ProductDetail({ data, user, addToCart, openDetail, notify, go, openShop
   const [qty, setQty] = useState(1);
   const [question, setQuestion] = useState('');
   const [answers, setAnswers] = useState({});
+  const [variant, setVariant] = useState('');
+  const [zoom, setZoom] = useState(null);
+  const variantOptions = p.category_name === 'Fashion'
+    ? ['M', 'L', 'XL', 'XXL']
+    : p.category_name === 'Electronics' ? ['Black', 'White', 'Blue'] : [];
+  const chosenVariant = variant || variantOptions[0] || '';
+  const cartProduct = chosenVariant ? { ...p, name: `${p.name} (${chosenVariant})` } : p;
+  const city = localStorage.getItem('bazaarbd-city') || 'Dhaka';
+  const eta = new Date(Date.now() + (city === 'Dhaka' ? 2 : 4) * 86400000)
+    .toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
   const [rating, setRating] = useState(5);
   const [comment, setComment] = useState('');
   const submitReview = async () => {
@@ -467,12 +548,22 @@ function ProductDetail({ data, user, addToCart, openDetail, notify, go, openShop
   };
   return (
     <main className="detail">
-      <button className="link" onClick={() => go('shop')}>← Back to shop</button>
+      <nav className="breadcrumbs">
+        <button className="link" onClick={() => go('shop')}>Home</button> ›
+        <span>{p.category_name}</span> › <b>{p.name}</b>
+      </nav>
       <div className="detail-grid">
-        <div className="detail-thumb" style={{ background: p.color }}>
+        <div className="detail-thumb zoomable" style={{ background: p.color }}
+          onMouseMove={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            setZoom({ x: ((e.clientX - r.left) / r.width) * 100, y: ((e.clientY - r.top) / r.height) * 100 });
+          }}
+          onMouseLeave={() => setZoom(null)}>
           {p.image_url
-            ? <img src={p.image_url} alt={p.name} />
+            ? <img src={p.image_url} alt={p.name}
+                style={zoom ? { transform: 'scale(2)', transformOrigin: `${zoom.x}% ${zoom.y}%` } : {}} />
             : <span>{p.emoji}</span>}
+          <span className="zoom-hint">🔍 Hover to zoom</span>
         </div>
         <div>
           <small>{p.category_name} · Sold by{' '}
@@ -485,6 +576,17 @@ function ProductDetail({ data, user, addToCart, openDetail, notify, go, openShop
           <p>{p.description}</p>
           <p className={p.stock <= 5 ? 'stock low' : 'stock'}>
             {p.stock === 0 ? 'Out of stock' : `${p.stock} in stock`}</p>
+          {variantOptions.length > 0 && (
+            <div className="variant-row">
+              <span>{p.category_name === 'Fashion' ? 'Size' : 'Colour'}: <b>{chosenVariant}</b></span>
+              <div className="variant-options">
+                {variantOptions.map((v) => (
+                  <button key={v} className={chosenVariant === v ? 'variant active' : 'variant'}
+                    onClick={() => setVariant(v)}>{v}</button>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="qty-row">
             <span>Quantity</span>
             <div className="qty">
@@ -495,12 +597,13 @@ function ProductDetail({ data, user, addToCart, openDetail, notify, go, openShop
           </div>
           <div className="buy-row">
             <button className="buy-now" disabled={p.stock === 0}
-              onClick={() => { addToCart(p, qty); go('cart'); }}>Buy Now</button>
+              onClick={() => { addToCart(cartProduct, qty); go('cart'); }}>Buy Now</button>
             <button className="primary" disabled={p.stock === 0}
-              onClick={() => addToCart(p, qty)}>Add to Cart</button>
+              onClick={() => addToCart(cartProduct, qty)}>{t('add')}</button>
           </div>
           <div className="delivery-box">
-            <p>🚚 <b>Delivery:</b> ৳60 inside Dhaka, free over ৳1,000 · 2–4 days</p>
+            <p>🚚 <b>Delivery to {city}:</b> by <b>{eta}</b> · {city === 'Dhaka' ? '৳60' : '৳120'}, free over ৳1,000</p>
+            <p>⭐ <b>BazaarPlus:</b> priority packing and faster support on this item</p>
             <p>💵 <b>Payment:</b> Cash on Delivery, bKash, Nagad, Card</p>
             <p>↩️ <b>Returns:</b> Cancel anytime before shipping</p>
             <p>🛡️ <b>Warranty:</b> Seller warranty as described</p>
@@ -1057,6 +1160,7 @@ function ProductCard({ p, openDetail, addToCart, toggleWish, wishlist, compact, 
           ? <img src={p.image_url} alt={p.name} loading="lazy" />
           : <span>{p.emoji}</span>}
         {off > 0 && <b className="off">-{off}%</b>}
+        {p.sold_count >= 150 && <b className="best-badge">🏆 Best Seller</b>}
         <div className="card-tools">
           {onQuick && <button title="Quick view" onClick={(e) => { e.stopPropagation(); onQuick(p); }}>👁</button>}
           {onCompare && (
@@ -1085,7 +1189,7 @@ function ProductCard({ p, openDetail, addToCart, toggleWish, wishlist, compact, 
         )}
         <div className="card-actions">
           <button className="primary" disabled={p.stock === 0} onClick={() => addToCart(p)}>
-            Add to Cart
+            {t('add')}
           </button>
           <button className="wish" onClick={() => toggleWish(p)}>
             {wishlist.includes(p.id) ? '♥' : '♡'}
