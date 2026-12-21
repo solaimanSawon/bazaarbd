@@ -584,3 +584,27 @@ body.dark .breadcrumbs b { color: #e2e8f0; }
 .variant:hover { border-color: #f85606; color: #f85606; }
 .variant.active { border-color: #f85606; background: #fff3ec; color: #f85606; box-shadow: 0 0 0 1px #f85606 inset; }
 body.dark .variant { background: #1e293b; color: #e2e8f0; }
+
+.social-login { display: grid; gap: 12px; margin: 18px 0 6px; }
+.social-btn {
+  display: flex; align-items: center; justify-content: center; gap: 12px;
+  padding: 13px; border-radius: 8px; font-weight: 700; font-size: 1.02rem;
+  text-decoration: none; border: 1.5px solid #dadce0; color: #3c4043; background: #fff;
+}
+.social-btn:hover { box-shadow: 0 6px 18px rgba(0,0,0,.12); }
+.social-btn.facebook { background: #1877f2; border-color: #1877f2; color: #fff; }
+.social-btn.disabled { opacity: .55; }
+.g-logo {
+  font-weight: 800; font-size: 1.25rem;
+  background: linear-gradient(90deg,#4285f4,#ea4335,#fbbc05,#34a853);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.f-logo { font-weight: 800; font-size: 1.3rem; }
+.or-divider {
+  display: flex; align-items: center; gap: 14px; color: #9e9e9e;
+  margin: 18px 0 4px; font-size: .92rem;
+}
+.or-divider::before, .or-divider::after {
+  content: ''; flex: 1; height: 1px; background: #e0e0e0;
+}
+body.dark .social-btn.google { background: #1e293b; color: #e2e8f0; border-color: #475569; }

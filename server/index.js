@@ -85,6 +85,122 @@ app.post('/api/auth/login', wrap(async (req, res) => {
   res.json({ token: signToken(user), user: publicUser(user) });
 }));
 
+
+// ------------------------------------------------------- social login
+const APP_URL = (process.env.APP_URL || 'https://bazaarbd-o49i.onrender.com').replace(/\/$/, '');
+const OAUTH = {
+  google: {
+    id: process.env.GOOGLE_CLIENT_ID,
+    secret: process.env.GOOGLE_CLIENT_SECRET,
+    authUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
+    tokenUrl: 'https://oauth2.googleapis.com/token',
+    scope: 'openid email profile',
+  },
+  facebook: {
+    id: process.env.FACEBOOK_APP_ID,
+    secret: process.env.FACEBOOK_APP_SECRET,
+    authUrl: 'https://www.facebook.com/v21.0/dialog/oauth',
+    tokenUrl: 'https://graph.facebook.com/v21.0/oauth/access_token',
+    scope: 'email,public_profile',
+  },
+};
+
+app.get('/api/auth/providers', (req, res) => {
+  res.json({
+    google: Boolean(OAUTH.google.id && OAUTH.google.secret),
+    facebook: Boolean(OAUTH.facebook.id && OAUTH.facebook.secret),
+  });
+});
+
+app.get('/api/auth/:provider', (req, res) => {
+  const cfg = OAUTH[req.params.provider];
+  if (!cfg) return bad(res, 'Unknown provider', 404);
+  if (!cfg.id || !cfg.secret) {
+    return bad(res, `${req.params.provider} login is not configured yet`, 503);
+  }
+  const state = jwt.sign({ p: req.params.provider }, JWT_SECRET, { expiresIn: '10m' });
+  const params = new URLSearchParams({
+    client_id: cfg.id,
+    redirect_uri: `${APP_URL}/api/auth/${req.params.provider}/callback`,
+    response_type: 'code',
+    scope: cfg.scope,
+    state,
+  });
+  res.redirect(`${cfg.authUrl}?${params}`);
+});
+
+app.get('/api/auth/:provider/callback', wrap(async (req, res) => {
+  const provider = req.params.provider;
+  const cfg = OAUTH[provider];
+  const fail = (msg) => res.redirect(`${APP_URL}/#auth_error=${encodeURIComponent(msg)}`);
+  if (!cfg || !cfg.id) return fail('Login provider is not configured');
+  if (req.query.error) return fail('Login was cancelled');
+  try {
+    jwt.verify(req.query.state || '', JWT_SECRET);
+  } catch { return fail('Login session expired, please try again'); }
+
+  const redirectUri = `${APP_URL}/api/auth/${provider}/callback`;
+  let accessToken;
+  if (provider === 'google') {
+    const tokenRes = await fetch(cfg.tokenUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        code: req.query.code, client_id: cfg.id, client_secret: cfg.secret,
+        redirect_uri: redirectUri, grant_type: 'authorization_code',
+      }),
+    });
+    const tokenData = await tokenRes.json();
+    if (!tokenData.access_token) return fail('Google login failed');
+    accessToken = tokenData.access_token;
+  } else {
+    const params = new URLSearchParams({
+      code: req.query.code, client_id: cfg.id, client_secret: cfg.secret,
+      redirect_uri: redirectUri,
+    });
+    const tokenRes = await fetch(`${cfg.tokenUrl}?${params}`);
+    const tokenData = await tokenRes.json();
+    if (!tokenData.access_token) return fail('Facebook login failed');
+    accessToken = tokenData.access_token;
+  }
+
+  const profileUrl = provider === 'google'
+    ? 'https://www.googleapis.com/oauth2/v3/userinfo'
+    : 'https://graph.facebook.com/me?fields=id,name,email';
+  const profileRes = await fetch(profileUrl, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  const profile = await profileRes.json();
+  const providerId = String(profile.sub || profile.id || '');
+  const email = (profile.email || '').toLowerCase();
+  const name = profile.name || 'BazaarBD User';
+  if (!providerId || !email) return fail('Could not read your profile email');
+
+  let user = await db.prepare(
+    'SELECT * FROM users WHERE provider = ? AND provider_id = ?').get(provider, providerId);
+  if (!user) {
+    user = await db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+    if (user) {
+      await db.prepare('UPDATE users SET provider = ?, provider_id = ? WHERE id = ?')
+        .run(provider, providerId, user.id);
+      user = await db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
+    } else {
+      const randomPassword = bcrypt.hashSync(
+        `${provider}-${providerId}-${Date.now()}-${Math.random()}`, 10);
+      const info = await db.prepare(
+        `INSERT INTO users (name, email, password_hash, role, provider, provider_id)
+         VALUES (?, ?, ?, 'customer', ?, ?)`
+      ).run(name, email, randomPassword, provider, providerId);
+      user = await db.prepare('SELECT * FROM users WHERE id = ?').get(info.lastInsertRowid);
+      await audit(user.id, 'register.social', `${provider}:${email}`);
+    }
+  }
+  const payload = encodeURIComponent(JSON.stringify({
+    token: signToken(user), user: publicUser(user),
+  }));
+  res.redirect(`${APP_URL}/#auth=${payload}`);
+}));
+
 app.get('/api/auth/me', auth, wrap(async (req, res) => {
   const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
   if (!user) return bad(res, 'User not found', 404);

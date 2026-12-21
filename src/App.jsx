@@ -86,6 +86,23 @@ export default function App() {
   };
 
   useEffect(() => {
+    const hash = window.location.hash;
+    if (hash.startsWith('#auth=')) {
+      try {
+        const data = JSON.parse(decodeURIComponent(hash.slice(6)));
+        localStorage.setItem('bazaarbd-token', data.token);
+        localStorage.setItem('bazaarbd-user', JSON.stringify(data.user));
+        setUser(data.user);
+        notify(`Welcome, ${data.user.name}!`);
+      } catch { notify('Social login failed'); }
+      history.replaceState(null, '', window.location.pathname);
+    } else if (hash.startsWith('#auth_error=')) {
+      notify(decodeURIComponent(hash.slice(12)));
+      history.replaceState(null, '', window.location.pathname);
+      setView('login');
+    }
+  }, []);
+  useEffect(() => {
     document.body.classList.toggle('dark', dark);
     localStorage.setItem('bazaarbd-dark', dark ? '1' : '0');
   }, [dark]);
@@ -793,6 +810,10 @@ function Checkout({ cart, setCart, cartTotal, user, go, notify }) {
 
 function Auth({ setUser, go, notify }) {
   const [mode, setMode] = useState('login');
+  const [providers, setProviders] = useState({ google: false, facebook: false });
+  useEffect(() => {
+    api('/api/auth/providers').then(setProviders).catch(() => {});
+  }, []);
   const [form, setForm] = useState({ name: '', email: '', password: '', role: 'customer', shop_name: '', phone: '' });
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
 
@@ -813,6 +834,19 @@ function Auth({ setUser, go, notify }) {
   return (
     <main className="narrow">
       <h1>{mode === 'login' ? 'Login' : 'Create account'}</h1>
+      <div className="social-login">
+        <a className={providers.google ? 'social-btn google' : 'social-btn google disabled'}
+          href={providers.google ? '/api/auth/google' : undefined}
+          onClick={(e) => { if (!providers.google) { e.preventDefault(); notify('Google login is being set up'); } }}>
+          <span className="g-logo">G</span> Continue with Google
+        </a>
+        <a className={providers.facebook ? 'social-btn facebook' : 'social-btn facebook disabled'}
+          href={providers.facebook ? '/api/auth/facebook' : undefined}
+          onClick={(e) => { if (!providers.facebook) { e.preventDefault(); notify('Facebook login is being set up'); } }}>
+          <span className="f-logo">f</span> Continue with Facebook
+        </a>
+      </div>
+      <div className="or-divider"><span>or with email</span></div>
       {mode === 'register' && <>
         <label>Full name</label>
         <input value={form.name} onChange={set('name')} />

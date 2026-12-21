@@ -96,6 +96,8 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT 'customer' CHECK (role IN ('customer','seller','admin')),
   shop_name TEXT NOT NULL DEFAULT '',
+  provider TEXT NOT NULL DEFAULT 'email',
+  provider_id TEXT NOT NULL DEFAULT '',
   phone TEXT NOT NULL DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -246,6 +248,8 @@ async function seed() {
 
 async function initDb() {
   await pool.query(SCHEMA);
+  await pool.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS provider TEXT NOT NULL DEFAULT 'email'");
+  await pool.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS provider_id TEXT NOT NULL DEFAULT ''");
   await seed();
 }
 

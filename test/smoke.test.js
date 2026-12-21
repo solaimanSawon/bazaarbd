@@ -144,6 +144,9 @@ async function main() {
     check('newsletter subscribe works', sub.status === 201);
     const subBad = await call('POST', '/api/newsletter', { email: 'not-an-email' });
     check('newsletter rejects bad email', subBad.status === 400);
+
+    const providers = await call('GET', '/api/auth/providers');
+    check('social login providers endpoint', 'google' in providers.data && 'facebook' in providers.data);
   } finally {
     server.kill();
   }
