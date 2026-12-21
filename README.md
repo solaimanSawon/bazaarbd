@@ -18,11 +18,14 @@ and an admin oversees the whole platform.
 ## Features
 
 **Customers**
-- Browse, search, filter by category, sort by price / popularity / rating
+- Browse with product photos, flash-sale countdown, category tiles, recently viewed
+- Search, filter by category, price range, rating and stock; sort by price / popularity / discount
 - Product details with reviews, ratings and related products
 - Cart, wishlist, coupons (try `WELCOME10`), free delivery over ৳1,000
 - Checkout with COD, bKash, Nagad or card; order tracking; order cancellation
 - Reviews restricted to customers who actually received the product
+- Product Q&A with seller answers, seller shop pages, order notifications
+- Printable invoices for every order
 
 **Sellers**
 - Own shop with product CRUD (price, compare price, stock, category)
@@ -43,7 +46,7 @@ and an admin oversees the whole platform.
   their own products and orders
 - Passwords hashed with bcrypt; sessions via signed JWTs
 - Audit log for registrations, product changes, orders and role changes
-- 20 end-to-end smoke tests covering auth, checkout math, stock movement,
+- 28 end-to-end smoke tests covering auth, checkout math, stock movement,
   status flow, review gating and dashboards (`npm test`)
 
 ## Run locally

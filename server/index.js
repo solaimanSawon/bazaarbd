@@ -45,6 +45,9 @@ const requireRole = (...roles) => (req, res, next) => {
   if (!roles.includes(req.user.role)) return bad(res, 'You do not have permission', 403);
   next();
 };
+function notify(userId, message) {
+  db.prepare('INSERT INTO notifications (user_id, message) VALUES (?, ?)').run(userId, message);
+}
 const publicUser = (u) => ({
   id: u.id, name: u.name, email: u.email, role: u.role,
   shop_name: u.shop_name, phone: u.phone,
@@ -102,15 +105,23 @@ const productSelect = `
   JOIN users u ON u.id = p.seller_id`;
 
 app.get('/api/products', wrap((req, res) => {
-  const { search, category, sort, maxPrice } = req.query;
+  const { search, category, sort, maxPrice, minPrice, inStock, minRating, seller } = req.query;
   const where = ['p.is_active = 1'];
   const params = [];
   if (search) { where.push('(p.name LIKE ? OR p.description LIKE ?)'); params.push(`%${search}%`, `%${search}%`); }
   if (category) { where.push('p.category_id = ?'); params.push(Number(category)); }
   if (maxPrice) { where.push('p.price <= ?'); params.push(Number(maxPrice)); }
+  if (minPrice) { where.push('p.price >= ?'); params.push(Number(minPrice)); }
+  if (inStock === '1') where.push('p.stock > 0');
+  if (seller) { where.push('p.seller_id = ?'); params.push(Number(seller)); }
+  if (minRating) {
+    where.push('COALESCE((SELECT AVG(rating) FROM reviews WHERE product_id = p.id), 0) >= ?');
+    params.push(Number(minRating));
+  }
   const order = {
     price_asc: 'p.price ASC', price_desc: 'p.price DESC',
     popular: 'p.sold_count DESC', rating: 'avg_rating DESC',
+    discount: '(CASE WHEN p.compare_price > p.price THEN 1.0 * (p.compare_price - p.price) / p.compare_price ELSE 0 END) DESC',
   }[sort] || 'p.created_at DESC, p.id DESC';
   const products = db.prepare(
     `${productSelect} WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT 100`
@@ -128,7 +139,11 @@ app.get('/api/products/:id', wrap((req, res) => {
   const related = db.prepare(
     `${productSelect} WHERE p.category_id = ? AND p.id != ? AND p.is_active = 1 LIMIT 4`
   ).all(product.category_id, product.id);
-  res.json({ product, reviews, related });
+  const questions = db.prepare(`
+    SELECT q.*, u.name AS customer_name FROM questions q
+    JOIN users u ON u.id = q.customer_id
+    WHERE q.product_id = ? ORDER BY q.created_at DESC`).all(req.params.id);
+  res.json({ product, reviews, related, questions });
 }));
 
 // ------------------------------------------------------- seller products
@@ -153,10 +168,11 @@ app.post('/api/seller/products', auth, requireRole('seller', 'admin'), wrap((req
   if (error) return bad(res, error);
   const b = req.body;
   const info = db.prepare(`
-    INSERT INTO products (seller_id, category_id, name, description, price, compare_price, stock, emoji, color)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    INSERT INTO products (seller_id, category_id, name, description, price, compare_price, stock, emoji, color, image_url)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
     req.user.id, b.category_id, b.name.trim(), (b.description || '').trim(),
-    b.price, b.compare_price || 0, b.stock, b.emoji || '🛍️', b.color || '#f1f5f9');
+    b.price, b.compare_price || 0, b.stock, b.emoji || '🛍️', b.color || '#f1f5f9',
+    (b.image_url || '').trim());
   audit(req.user.id, 'product.create', b.name);
   res.status(201).json({ product: db.prepare(`${productSelect} WHERE p.id = ?`).get(info.lastInsertRowid) });
 }));
@@ -170,10 +186,11 @@ app.put('/api/seller/products/:id', auth, requireRole('seller', 'admin'), wrap((
   const b = req.body;
   db.prepare(`
     UPDATE products SET category_id = ?, name = ?, description = ?, price = ?,
-      compare_price = ?, stock = ?, emoji = ?, color = ?, is_active = ?
+      compare_price = ?, stock = ?, emoji = ?, color = ?, image_url = ?, is_active = ?
     WHERE id = ?`).run(
     b.category_id, b.name.trim(), (b.description || '').trim(), b.price,
     b.compare_price || 0, b.stock, b.emoji || '🛍️', b.color || '#f1f5f9',
+    (b.image_url || existing.image_url || '').trim(),
     b.is_active === 0 ? 0 : 1, req.params.id);
   audit(req.user.id, 'product.update', b.name);
   res.json({ product: db.prepare(`${productSelect} WHERE p.id = ?`).get(req.params.id) });
@@ -250,6 +267,10 @@ app.post('/api/orders', auth, wrap((req, res) => {
     return bad(res, error.message);
   }
   audit(req.user.id, 'order.create', `#${orderId}`);
+  const sellerIds = [...new Set(db.prepare(
+    'SELECT seller_id FROM order_items WHERE order_id = ?').all(orderId).map((r) => r.seller_id))];
+  for (const sid of sellerIds) notify(sid, `New order #${orderId} received`);
+  notify(req.user.id, `Order #${orderId} placed successfully`);
   const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
   res.status(201).json({ order: orderWithItems(order) });
 }));
@@ -292,6 +313,7 @@ app.put('/api/orders/:id/status', auth, requireRole('seller', 'admin'), wrap((re
   db.prepare('UPDATE orders SET status = ?, payment_status = ? WHERE id = ?')
     .run(status, status === 'delivered' ? 'paid' : order.payment_status, order.id);
   audit(req.user.id, 'order.status', `#${order.id} ${order.status} -> ${status}`);
+  notify(order.customer_id, `Order #${order.id} is now ${status}`);
   res.json({ ok: true });
 }));
 
@@ -398,6 +420,62 @@ app.post('/api/wishlist/:productId', auth, wrap((req, res) => {
 app.delete('/api/wishlist/:productId', auth, wrap((req, res) => {
   db.prepare('DELETE FROM wishlist WHERE customer_id = ? AND product_id = ?')
     .run(req.user.id, req.params.productId);
+  res.json({ ok: true });
+}));
+
+
+// ------------------------------------------- questions, shops, notifications
+app.post('/api/products/:id/questions', auth, wrap((req, res) => {
+  const { question } = req.body || {};
+  if (!question || !String(question).trim()) return bad(res, 'Question is required');
+  const product = db.prepare('SELECT * FROM products WHERE id = ?').get(req.params.id);
+  if (!product) return bad(res, 'Product not found', 404);
+  const info = db.prepare(
+    'INSERT INTO questions (product_id, customer_id, question) VALUES (?, ?, ?)'
+  ).run(req.params.id, req.user.id, String(question).trim());
+  notify(product.seller_id, `New question on ${product.name}`);
+  res.status(201).json({ id: info.lastInsertRowid });
+}));
+
+app.put('/api/questions/:id/answer', auth, requireRole('seller', 'admin'), wrap((req, res) => {
+  const { answer } = req.body || {};
+  if (!answer || !String(answer).trim()) return bad(res, 'Answer is required');
+  const q = db.prepare(`
+    SELECT q.*, p.seller_id, p.name AS product_name FROM questions q
+    JOIN products p ON p.id = q.product_id WHERE q.id = ?`).get(req.params.id);
+  if (!q) return bad(res, 'Question not found', 404);
+  if (req.user.role !== 'admin' && q.seller_id !== req.user.id) {
+    return bad(res, 'Only the seller of this product can answer', 403);
+  }
+  db.prepare('UPDATE questions SET answer = ?, answered_by = ? WHERE id = ?')
+    .run(String(answer).trim(), req.user.id, req.params.id);
+  notify(q.customer_id, `Seller answered your question on ${q.product_name}`);
+  res.json({ ok: true });
+}));
+
+app.get('/api/shops/:sellerId', wrap((req, res) => {
+  const shop = db.prepare(
+    "SELECT id, name, shop_name, created_at FROM users WHERE id = ? AND role IN ('seller','admin')"
+  ).get(req.params.sellerId);
+  if (!shop) return bad(res, 'Shop not found', 404);
+  const products = db.prepare(
+    `${productSelect} WHERE p.seller_id = ? AND p.is_active = 1 ORDER BY p.sold_count DESC`
+  ).all(req.params.sellerId);
+  const stats = db.prepare(`
+    SELECT COUNT(*) AS product_count, COALESCE(SUM(sold_count), 0) AS total_sold
+    FROM products WHERE seller_id = ? AND is_active = 1`).get(req.params.sellerId);
+  res.json({ shop, products, stats });
+}));
+
+app.get('/api/notifications', auth, wrap((req, res) => {
+  const notifications = db.prepare(
+    'SELECT * FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT 30').all(req.user.id);
+  const unread = notifications.filter((n) => !n.is_read).length;
+  res.json({ notifications, unread });
+}));
+
+app.post('/api/notifications/read-all', auth, wrap((req, res) => {
+  db.prepare('UPDATE notifications SET is_read = 1 WHERE user_id = ?').run(req.user.id);
   res.json({ ok: true });
 }));
 

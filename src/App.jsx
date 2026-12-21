@@ -34,6 +34,14 @@ export default function App() {
   const [detail, setDetail] = useState(null);
   const [toast, setToast] = useState('');
   const [loading, setLoading] = useState(true);
+  const [flash, setFlash] = useState([]);
+  const [banner, setBanner] = useState(0);
+  const [priceRange, setPriceRange] = useState('');
+  const [inStockOnly, setInStockOnly] = useState(false);
+  const [minRating, setMinRating] = useState('');
+  const [recent, setRecent] = useState(() => JSON.parse(localStorage.getItem('bazaarbd-recent') || '[]'));
+  const [unread, setUnread] = useState(0);
+  const [shopData, setShopData] = useState(null);
 
   const notify = (msg) => { setToast(msg); setTimeout(() => setToast(''), 2600); };
 
@@ -43,6 +51,9 @@ export default function App() {
     if (search) q.set('search', search);
     if (category) q.set('category', category);
     if (sort) q.set('sort', sort);
+    if (priceRange) { const [lo, hi] = priceRange.split('-'); q.set('minPrice', lo); if (hi) q.set('maxPrice', hi); }
+    if (inStockOnly) q.set('inStock', '1');
+    if (minRating) q.set('minRating', minRating);
     try {
       const data = await api(`/api/products?${q}`);
       setProducts(data.products);
@@ -50,8 +61,17 @@ export default function App() {
     setLoading(false);
   };
 
+  useEffect(() => {
+    api('/api/products?sort=discount').then((d) => setFlash(d.products.slice(0, 6))).catch(() => {});
+    const t = setInterval(() => setBanner((b) => (b + 1) % 3), 4500);
+    return () => clearInterval(t);
+  }, []);
+  useEffect(() => {
+    if (user) api('/api/notifications').then((d) => setUnread(d.unread)).catch(() => {});
+    else setUnread(0);
+  }, [user, view]);
   useEffect(() => { api('/api/categories').then((d) => setCategories(d.categories)).catch(() => {}); }, []);
-  useEffect(() => { loadProducts(); }, [search, category, sort]);
+  useEffect(() => { loadProducts(); }, [search, category, sort, priceRange, inStockOnly, minRating]);
   useEffect(() => { localStorage.setItem('bazaarbd-cart', JSON.stringify(cart)); }, [cart]);
   useEffect(() => {
     if (user) api('/api/wishlist').then((d) => setWishlist(d.products.map((p) => p.id))).catch(() => {});
@@ -61,11 +81,11 @@ export default function App() {
   const cartCount = cart.reduce((s, i) => s + i.quantity, 0);
   const cartTotal = cart.reduce((s, i) => s + i.price * i.quantity, 0);
 
-  const addToCart = (product) => {
+  const addToCart = (product, qty = 1) => {
     setCart((prev) => {
       const found = prev.find((i) => i.id === product.id);
-      if (found) return prev.map((i) => i.id === product.id ? { ...i, quantity: Math.min(i.quantity + 1, product.stock) } : i);
-      return [...prev, { id: product.id, name: product.name, price: product.price, emoji: product.emoji, stock: product.stock, quantity: 1 }];
+      if (found) return prev.map((i) => i.id === product.id ? { ...i, quantity: Math.min(i.quantity + qty, product.stock) } : i);
+      return [...prev, { id: product.id, name: product.name, price: product.price, emoji: product.emoji, image_url: product.image_url, stock: product.stock, quantity: Math.min(qty, product.stock) }];
     });
     notify('Added to cart');
   };
@@ -85,7 +105,19 @@ export default function App() {
   };
 
   const openDetail = async (id) => {
-    try { setDetail(await api(`/api/products/${id}`)); setView('detail'); window.scrollTo(0, 0); }
+    try {
+      const data = await api(`/api/products/${id}`);
+      setDetail(data); setView('detail'); window.scrollTo(0, 0);
+      setRecent((prev) => {
+        const next = [data.product, ...prev.filter((x) => x.id !== data.product.id)].slice(0, 6);
+        localStorage.setItem('bazaarbd-recent', JSON.stringify(next));
+        return next;
+      });
+    } catch (e) { notify(e.message); }
+  };
+
+  const openShop = async (sellerId) => {
+    try { setShopData(await api(`/api/shops/${sellerId}`)); setView('shopPage'); window.scrollTo(0, 0); }
     catch (e) { notify(e.message); }
   };
 
@@ -99,97 +131,164 @@ export default function App() {
 
   return (
     <div>
+      <div className="top-strip">
+        <span>🇧🇩 Delivering all over Bangladesh</span>
+        <span className="top-links">
+          <button onClick={() => go('shop')}>Sell on BazaarBD</button>
+          <button onClick={() => user ? go('orders') : go('login')}>Track Order</button>
+          <span>Help: 16247</span>
+        </span>
+      </div>
       <header className="topbar">
-        <button className="brand" onClick={() => go('shop')}>🛒 Bazaar<span>BD</span></button>
+        <button className="brand" onClick={() => go('shop')}>bazaar<span>bd</span></button>
         <div className="searchbox">
-          <input placeholder="Search products…" value={search}
+          <input placeholder="Search for products, brands and shops" value={search}
             onChange={(e) => { setSearch(e.target.value); setView('shop'); }} />
+          <button className="search-btn" onClick={() => go('shop')}>🔍</button>
         </div>
         <nav>
-          <button onClick={() => go('shop')}>Shop</button>
-          {user && <button onClick={() => go('orders')}>My Orders</button>}
-          {user && <button onClick={() => go('wishlist')}>Wishlist ({wishlist.length})</button>}
+          {user && <button onClick={() => go('orders')}>📦 Orders</button>}
+          {user && <button onClick={() => go('wishlist')}>♥ Wishlist</button>}
+          {user && (
+            <button className="bell" onClick={() => go('notifications')}>
+              🔔{unread > 0 && <b className="badge">{unread}</b>}
+            </button>
+          )}
           {user && (user.role === 'seller' || user.role === 'admin') &&
-            <button onClick={() => go('seller')}>Seller Panel</button>}
+            <button onClick={() => go('seller')}>Seller Centre</button>}
           {user && user.role === 'admin' && <button onClick={() => go('admin')}>Admin</button>}
-          <button className="cartbtn" onClick={() => go('cart')}>Cart ({cartCount})</button>
+          <button className="cartbtn" onClick={() => go('cart')}>
+            🛒{cartCount > 0 && <b className="badge">{cartCount}</b>}
+          </button>
           {user
-            ? <><span className="hello">{user.name} · {user.role}</span>
+            ? <><span className="hello">Hi, {user.name.split(' ')[0]}</span>
                 <button onClick={logout}>Logout</button></>
-            : <button className="primary small" onClick={() => go('login')}>Login</button>}
+            : <><button onClick={() => go('login')}>Login</button>
+                <button className="signup-btn" onClick={() => go('login')}>Sign Up</button></>}
         </nav>
       </header>
+      <div className="cat-strip">
+        <button className={!category ? 'active' : ''} onClick={() => { setCategory(''); go('shop'); }}>All Categories</button>
+        {categories.map((c) => (
+          <button key={c.id} className={String(category) === String(c.id) ? 'active' : ''}
+            onClick={() => { setCategory(c.id); go('shop'); }}>{c.icon} {c.name}</button>
+        ))}
+        <span className="cat-strip-right">⚡ Flash Sale every day</span>
+      </div>
 
       {view === 'shop' && (
         <main>
-          <section className="hero">
-            <div>
-              <h1>Bangladesh's own multi-vendor bazaar</h1>
-              <p>Many sellers, one cart. Cash on delivery, bKash, Nagad — delivered anywhere in Bangladesh.</p>
-              <div className="hero-badges">
-                <span>🚚 Free delivery over ৳1,000</span><span>🎟️ WELCOME10 = 10% off</span>
-                <span>↩️ Easy order cancellation</span>
+          <section className="hero-wrap">
+            <div className={`hero-slide slide-${banner}`}>
+              {banner === 0 && <><small>MEGA SALE</small><h1>Up to 40% off electronics</h1>
+                <p>Earbuds, smart watches, power banks and more — with warranty.</p></>}
+              {banner === 1 && <><small>FASHION FEST</small><h1>Panjabi, saree & shoes from ৳850</h1>
+                <p>New season collection from verified Bangladeshi sellers.</p></>}
+              {banner === 2 && <><small>NEW USER GIFT</small><h1>Extra 10% off with WELCOME10</h1>
+                <p>Use the coupon at checkout on orders over ৳500.</p></>}
+              <div className="dots">
+                {[0, 1, 2].map((i) => (
+                  <button key={i} className={banner === i ? 'dot active' : 'dot'}
+                    onClick={() => setBanner(i)} aria-label={`Banner ${i + 1}`} />
+                ))}
               </div>
             </div>
-            <div className="hero-emoji">🛍️</div>
+            <div className="hero-side">
+              <div className="promo-card orange"><b>🚚 Free Delivery</b><span>On orders over ৳1,000</span></div>
+              <div className="promo-card navy"><b>💵 Cash on Delivery</b><span>bKash · Nagad · Card</span></div>
+              <div className="promo-card green"><b>↩️ Easy Returns</b><span>Cancel before shipping</span></div>
+            </div>
           </section>
 
-          <div className="toolbar">
-            <div className="chips">
-              <button className={!category ? 'chip active' : 'chip'} onClick={() => setCategory('')}>All</button>
+          <section className="services">
+            <span>🛡️ Buyer Protection</span><span>✅ Verified Sellers</span>
+            <span>🚚 Fast Delivery</span><span>🎧 24/7 Support</span><span>💳 Secure Payments</span>
+          </section>
+
+          {flash.length > 0 && !search && !category && (
+            <section className="flash">
+              <div className="flash-head">
+                <h2>⚡ Flash Sale</h2>
+                <FlashCountdown />
+                <button className="link" onClick={() => setSort('discount')}>Shop all deals →</button>
+              </div>
+              <div className="flash-grid">
+                {flash.map((p) => (
+                  <ProductCard key={p.id} p={p} openDetail={openDetail}
+                    addToCart={addToCart} toggleWish={toggleWish} wishlist={wishlist} compact />
+                ))}
+              </div>
+            </section>
+          )}
+
+          {!search && (
+            <section className="cat-tiles">
               {categories.map((c) => (
-                <button key={c.id} className={String(category) === String(c.id) ? 'chip active' : 'chip'}
-                  onClick={() => setCategory(c.id)}>{c.icon} {c.name}</button>
+                <button key={c.id} className="cat-tile" onClick={() => setCategory(c.id)}>
+                  <span>{c.icon}</span>{c.name}
+                </button>
               ))}
+            </section>
+          )}
+
+          <div className="toolbar">
+            <h2 className="just-for-you">{search ? `Results for “${search}”` : 'Just For You'}</h2>
+            <div className="filters">
+              <select value={priceRange} onChange={(e) => setPriceRange(e.target.value)}>
+                <option value="">Any price</option>
+                <option value="0-500">Under ৳500</option>
+                <option value="500-1500">৳500 – ৳1,500</option>
+                <option value="1500-3000">৳1,500 – ৳3,000</option>
+                <option value="3000-">Over ৳3,000</option>
+              </select>
+              <select value={minRating} onChange={(e) => setMinRating(e.target.value)}>
+                <option value="">Any rating</option>
+                <option value="4">★ 4 & up</option>
+                <option value="3">★ 3 & up</option>
+              </select>
+              <label className="check">
+                <input type="checkbox" checked={inStockOnly}
+                  onChange={(e) => setInStockOnly(e.target.checked)} /> In stock
+              </label>
+              <select value={sort} onChange={(e) => setSort(e.target.value)}>
+                <option value="popular">Most popular</option>
+                <option value="discount">Biggest discount</option>
+                <option value="rating">Top rated</option>
+                <option value="price_asc">Price: low to high</option>
+                <option value="price_desc">Price: high to low</option>
+                <option value="newest">Newest</option>
+              </select>
             </div>
-            <select value={sort} onChange={(e) => setSort(e.target.value)}>
-              <option value="popular">Most popular</option>
-              <option value="rating">Top rated</option>
-              <option value="price_asc">Price: low to high</option>
-              <option value="price_desc">Price: high to low</option>
-              <option value="newest">Newest</option>
-            </select>
           </div>
 
           {loading ? <p className="empty">Loading products…</p>
-            : products.length === 0 ? <p className="empty">No products found. Try another search.</p>
+            : products.length === 0 ? <p className="empty">No products found. Try another search or filter.</p>
             : (
               <section className="grid">
                 {products.map((p) => (
-                  <article key={p.id} className="card">
-                    <div className="thumb" style={{ background: p.color }} onClick={() => openDetail(p.id)}>
-                      <span>{p.emoji}</span>
-                      {p.compare_price > p.price &&
-                        <b className="off">-{Math.round((1 - p.price / p.compare_price) * 100)}%</b>}
-                    </div>
-                    <div className="card-body">
-                      <small>{p.category_name} · {p.shop_name}</small>
-                      <h3 onClick={() => openDetail(p.id)}>{p.name}</h3>
-                      <div className="rating">★ {Number(p.avg_rating || 0).toFixed(1)} ({p.review_count}) · {p.sold_count} sold</div>
-                      <div className="price-row">
-                        <b>{taka(p.price)}</b>
-                        {p.compare_price > p.price && <s>{taka(p.compare_price)}</s>}
-                      </div>
-                      <div className={p.stock <= 5 ? 'stock low' : 'stock'}>
-                        {p.stock === 0 ? 'Out of stock' : p.stock <= 5 ? `Only ${p.stock} left!` : 'In stock'}
-                      </div>
-                      <div className="card-actions">
-                        <button className="primary" disabled={p.stock === 0} onClick={() => addToCart(p)}>Add to Cart</button>
-                        <button className="wish" onClick={() => toggleWish(p)}>
-                          {wishlist.includes(p.id) ? '♥' : '♡'}
-                        </button>
-                      </div>
-                    </div>
-                  </article>
+                  <ProductCard key={p.id} p={p} openDetail={openDetail}
+                    addToCart={addToCart} toggleWish={toggleWish} wishlist={wishlist} />
                 ))}
               </section>
             )}
+
+          {recent.length > 0 && !search && (
+            <section className="recent">
+              <h2>Recently viewed</h2>
+              <div className="flash-grid">
+                {recent.map((p) => (
+                  <ProductCard key={p.id} p={p} openDetail={openDetail}
+                    addToCart={addToCart} toggleWish={toggleWish} wishlist={wishlist} compact />
+                ))}
+              </div>
+            </section>
+          )}
         </main>
       )}
 
       {view === 'detail' && detail && (
         <ProductDetail data={detail} user={user} addToCart={addToCart}
-          openDetail={openDetail} notify={notify} go={go} />
+          openDetail={openDetail} notify={notify} go={go} openShop={openShop} />
       )}
       {view === 'cart' && (
         <Cart cart={cart} setCart={setCart} cartTotal={cartTotal} user={user} go={go} />
@@ -204,17 +303,48 @@ export default function App() {
       )}
       {view === 'seller' && user && <SellerPanel user={user} categories={categories} notify={notify} />}
       {view === 'admin' && user && user.role === 'admin' && <AdminPanel notify={notify} />}
+      {view === 'shopPage' && shopData && (
+        <ShopPage data={shopData} openDetail={openDetail} addToCart={addToCart}
+          toggleWish={toggleWish} wishlist={wishlist} />
+      )}
+      {view === 'notifications' && user && <Notifications notify={notify} />}
 
-      <footer>
-        BazaarBD — a portfolio project by a Bangladeshi developer. Demo data only, no real orders are processed.
+      <footer className="site-footer">
+        <div className="footer-grid">
+          <div>
+            <div className="footer-brand">bazaar<span>bd</span></div>
+            <p>Bangladesh's multi-vendor marketplace. Verified sellers, buyer
+              protection and delivery to all 64 districts.</p>
+            <p className="pay-badges"><span>bKash</span><span>Nagad</span><span>VISA</span>
+              <span>Mastercard</span><span>COD</span></p>
+          </div>
+          <div>
+            <h4>Customer Care</h4>
+            <p>Help Centre</p><p>Track Your Order</p><p>Returns & Refunds</p><p>Delivery Info</p>
+          </div>
+          <div>
+            <h4>Make Money</h4>
+            <p>Sell on BazaarBD</p><p>Seller Centre</p><p>Commission Policy</p><p>Payout Schedule</p>
+          </div>
+          <div>
+            <h4>About</h4>
+            <p>About Us</p><p>Careers</p><p>Terms & Conditions</p><p>Privacy Policy</p>
+          </div>
+        </div>
+        <div className="footer-bottom">
+          © 2026 BazaarBD — portfolio project, demo data only. No real orders are processed.
+        </div>
       </footer>
       {toast && <div className="toast">{toast}</div>}
     </div>
   );
 }
 
-function ProductDetail({ data, user, addToCart, openDetail, notify, go }) {
-  const { product: p, reviews, related } = data;
+function ProductDetail({ data, user, addToCart, openDetail, notify, go, openShop }) {
+  const { product: p, reviews, related, questions = [] } = data;
+  const [qty, setQty] = useState(1);
+  const [question, setQuestion] = useState('');
+  const [answers, setAnswers] = useState({});
   const [rating, setRating] = useState(5);
   const [comment, setComment] = useState('');
   const submitReview = async () => {
@@ -230,9 +360,15 @@ function ProductDetail({ data, user, addToCart, openDetail, notify, go }) {
     <main className="detail">
       <button className="link" onClick={() => go('shop')}>← Back to shop</button>
       <div className="detail-grid">
-        <div className="detail-thumb" style={{ background: p.color }}>{p.emoji}</div>
+        <div className="detail-thumb" style={{ background: p.color }}>
+          {p.image_url
+            ? <img src={p.image_url} alt={p.name} />
+            : <span>{p.emoji}</span>}
+        </div>
         <div>
-          <small>{p.category_name} · Sold by {p.shop_name}</small>
+          <small>{p.category_name} · Sold by{' '}
+            <button className="link" onClick={() => openShop(p.seller_id)}>{p.shop_name}</button>
+          </small>
           <h1>{p.name}</h1>
           <div className="rating">★ {Number(p.avg_rating || 0).toFixed(1)} ({p.review_count} reviews) · {p.sold_count} sold</div>
           <div className="price-row big"><b>{taka(p.price)}</b>
@@ -240,7 +376,26 @@ function ProductDetail({ data, user, addToCart, openDetail, notify, go }) {
           <p>{p.description}</p>
           <p className={p.stock <= 5 ? 'stock low' : 'stock'}>
             {p.stock === 0 ? 'Out of stock' : `${p.stock} in stock`}</p>
-          <button className="primary" disabled={p.stock === 0} onClick={() => addToCart(p)}>Add to Cart</button>
+          <div className="qty-row">
+            <span>Quantity</span>
+            <div className="qty">
+              <button onClick={() => setQty(Math.max(1, qty - 1))}>−</button>
+              <span>{qty}</span>
+              <button onClick={() => setQty(Math.min(p.stock, qty + 1))}>+</button>
+            </div>
+          </div>
+          <div className="buy-row">
+            <button className="buy-now" disabled={p.stock === 0}
+              onClick={() => { addToCart(p, qty); go('cart'); }}>Buy Now</button>
+            <button className="primary" disabled={p.stock === 0}
+              onClick={() => addToCart(p, qty)}>Add to Cart</button>
+          </div>
+          <div className="delivery-box">
+            <p>🚚 <b>Delivery:</b> ৳60 inside Dhaka, free over ৳1,000 · 2–4 days</p>
+            <p>💵 <b>Payment:</b> Cash on Delivery, bKash, Nagad, Card</p>
+            <p>↩️ <b>Returns:</b> Cancel anytime before shipping</p>
+            <p>🛡️ <b>Warranty:</b> Seller warranty as described</p>
+          </div>
         </div>
       </div>
 
@@ -265,12 +420,53 @@ function ProductDetail({ data, user, addToCart, openDetail, notify, go }) {
         </div>
       ) : <p><button className="link" onClick={() => go('login')}>Login</button> to write a review.</p>}
 
+
+      <h2>Questions & Answers</h2>
+      {questions.length === 0 && <p className="empty">No questions yet. Ask the seller anything.</p>}
+      {questions.map((q) => (
+        <div key={q.id} className="review">
+          <p><b>Q:</b> {q.question} <small>— {q.customer_name}</small></p>
+          {q.answer
+            ? <p className="answer"><b>A:</b> {q.answer} <small>— {p.shop_name}</small></p>
+            : user && (user.id === p.seller_id || user.role === 'admin')
+              ? <div className="row wrap">
+                  <input placeholder="Write your answer…" value={answers[q.id] || ''}
+                    onChange={(e) => setAnswers({ ...answers, [q.id]: e.target.value })} />
+                  <button className="primary small" onClick={async () => {
+                    try {
+                      await api(`/api/questions/${q.id}/answer`, {
+                        method: 'PUT', body: JSON.stringify({ answer: answers[q.id] }),
+                      });
+                      notify('Answer posted'); openDetail(p.id);
+                    } catch (e) { notify(e.message); }
+                  }}>Answer</button>
+                </div>
+              : <p className="muted-text">Waiting for seller's answer…</p>}
+        </div>
+      ))}
+      {user ? (
+        <div className="row wrap">
+          <input placeholder="Ask a question about this product…" value={question}
+            onChange={(e) => setQuestion(e.target.value)} />
+          <button className="primary" onClick={async () => {
+            try {
+              await api(`/api/products/${p.id}/questions`, {
+                method: 'POST', body: JSON.stringify({ question }),
+              });
+              setQuestion(''); notify('Question sent to seller'); openDetail(p.id);
+            } catch (e) { notify(e.message); }
+          }}>Ask</button>
+        </div>
+      ) : <p><button className="link" onClick={() => go('login')}>Login</button> to ask a question.</p>}
+
       {related.length > 0 && <>
         <h2>You may also like</h2>
         <div className="grid">
           {related.map((r) => (
             <article key={r.id} className="card">
-              <div className="thumb" style={{ background: r.color }} onClick={() => openDetail(r.id)}><span>{r.emoji}</span></div>
+              <div className="thumb" style={{ background: r.color }} onClick={() => openDetail(r.id)}>
+                {r.image_url ? <img src={r.image_url} alt={r.name} loading="lazy" /> : <span>{r.emoji}</span>}
+              </div>
               <div className="card-body">
                 <h3 onClick={() => openDetail(r.id)}>{r.name}</h3>
                 <div className="price-row"><b>{taka(r.price)}</b></div>
@@ -297,7 +493,9 @@ function Cart({ cart, setCart, cartTotal, user, go }) {
       <h1>Your cart</h1>
       {cart.map((i) => (
         <div key={i.id} className="cart-row">
-          <span className="cart-emoji">{i.emoji}</span>
+          {i.image_url
+            ? <img className="cart-img" src={i.image_url} alt={i.name} />
+            : <span className="cart-emoji">{i.emoji}</span>}
           <div className="grow"><b>{i.name}</b><div>{taka(i.price)} each</div></div>
           <div className="qty">
             <button onClick={() => setQty(i.id, i.quantity - 1)}>−</button>
@@ -465,7 +663,10 @@ function OrderCard({ order, actions }) {
         <b>Total {taka(order.total)}</b>
       </div>
       <small>{order.address} · {order.phone} · {order.payment_method.toUpperCase()} ({order.payment_status})</small>
-      {actions}
+      <div className="row wrap">
+        {actions}
+        <button className="ghost small" onClick={() => printInvoice(order)}>🧾 Invoice</button>
+      </div>
     </div>
   );
 }
@@ -504,7 +705,9 @@ function Wishlist({ openDetail, addToCart, toggleWish, wishlist }) {
       <div className="grid">
         {products.map((p) => (
           <article key={p.id} className="card">
-            <div className="thumb" style={{ background: p.color }} onClick={() => openDetail(p.id)}><span>{p.emoji}</span></div>
+            <div className="thumb" style={{ background: p.color }} onClick={() => openDetail(p.id)}>
+              {p.image_url ? <img src={p.image_url} alt={p.name} loading="lazy" /> : <span>{p.emoji}</span>}
+            </div>
             <div className="card-body">
               <h3 onClick={() => openDetail(p.id)}>{p.name}</h3>
               <div className="price-row"><b>{taka(p.price)}</b></div>
@@ -732,4 +935,135 @@ function AdminPanel({ notify }) {
       {stats.recentOrders.map((o) => <OrderCard key={o.id} order={o} />)}
     </main>
   );
+}
+
+function ProductCard({ p, openDetail, addToCart, toggleWish, wishlist, compact }) {
+  const off = p.compare_price > p.price
+    ? Math.round((1 - p.price / p.compare_price) * 100) : 0;
+  const soldPct = Math.min(100, Math.round((p.sold_count / (p.sold_count + p.stock + 1)) * 100));
+  return (
+    <article className={compact ? 'card compact' : 'card'}>
+      <div className="thumb" style={{ background: p.color }} onClick={() => openDetail(p.id)}>
+        {p.image_url
+          ? <img src={p.image_url} alt={p.name} loading="lazy" />
+          : <span>{p.emoji}</span>}
+        {off > 0 && <b className="off">-{off}%</b>}
+      </div>
+      <div className="card-body">
+        <h3 onClick={() => openDetail(p.id)}>{p.name}</h3>
+        <div className="price-row">
+          <b>{taka(p.price)}</b>
+          {off > 0 && <s>{taka(p.compare_price)}</s>}
+        </div>
+        <div className="rating">
+          ★ {Number(p.avg_rating || 0).toFixed(1)} ({p.review_count || 0}) · {p.sold_count} sold
+        </div>
+        {compact && (
+          <div className="sold-bar"><i style={{ width: `${soldPct}%` }} /><span>{soldPct}% sold</span></div>
+        )}
+        {!compact && (
+          <div className={p.stock <= 5 ? 'stock low' : 'stock'}>
+            {p.stock === 0 ? 'Out of stock' : p.stock <= 5 ? `Only ${p.stock} left!` : 'In stock'}
+            {' · '}{p.shop_name}
+          </div>
+        )}
+        <div className="card-actions">
+          <button className="primary" disabled={p.stock === 0} onClick={() => addToCart(p)}>
+            Add to Cart
+          </button>
+          <button className="wish" onClick={() => toggleWish(p)}>
+            {wishlist.includes(p.id) ? '♥' : '♡'}
+          </button>
+        </div>
+      </div>
+    </article>
+  );
+}
+
+function FlashCountdown() {
+  const [left, setLeft] = useState('');
+  useEffect(() => {
+    const tick = () => {
+      const now = new Date();
+      const end = new Date(now); end.setHours(23, 59, 59, 999);
+      const ms = end - now;
+      const h = Math.floor(ms / 3600000);
+      const m = Math.floor((ms % 3600000) / 60000);
+      const sec = Math.floor((ms % 60000) / 1000);
+      setLeft(`${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`);
+    };
+    tick();
+    const t = setInterval(tick, 1000);
+    return () => clearInterval(t);
+  }, []);
+  return <span className="countdown">Ends in <b>{left}</b></span>;
+}
+
+function ShopPage({ data, openDetail, addToCart, toggleWish, wishlist }) {
+  const { shop, products, stats } = data;
+  return (
+    <main>
+      <section className="shop-banner">
+        <div className="shop-avatar">{(shop.shop_name || shop.name || 'S')[0]}</div>
+        <div>
+          <h1>{shop.shop_name || shop.name} <span className="verified">✓ Verified Seller</span></h1>
+          <p>{stats.product_count} products · {stats.total_sold} items sold ·
+            {' '}Seller since {new Date(shop.created_at + 'Z').getFullYear()}</p>
+        </div>
+      </section>
+      <h2>All products from this shop</h2>
+      {products.length === 0 && <p className="empty">This shop has no active products.</p>}
+      <div className="grid">
+        {products.map((p) => (
+          <ProductCard key={p.id} p={p} openDetail={openDetail}
+            addToCart={addToCart} toggleWish={toggleWish} wishlist={wishlist} />
+        ))}
+      </div>
+    </main>
+  );
+}
+
+function Notifications({ notify }) {
+  const [items, setItems] = useState([]);
+  const load = () => api('/api/notifications')
+    .then((d) => setItems(d.notifications)).catch((e) => notify(e.message));
+  useEffect(() => { load(); }, []);
+  const readAll = async () => {
+    try { await api('/api/notifications/read-all', { method: 'POST' }); load(); }
+    catch (e) { notify(e.message); }
+  };
+  return (
+    <main className="narrow">
+      <div className="section-head">
+        <h1>Notifications</h1>
+        <button className="ghost small" onClick={readAll}>Mark all read</button>
+      </div>
+      {items.length === 0 && <p className="empty">No notifications yet.</p>}
+      {items.map((n) => (
+        <div key={n.id} className={n.is_read ? 'panel notif' : 'panel notif unread'}>
+          <p>{n.is_read ? '🔔' : '🟠'} {n.message}</p>
+          <small>{new Date(n.created_at + 'Z').toLocaleString()}</small>
+        </div>
+      ))}
+    </main>
+  );
+}
+
+function printInvoice(order) {
+  const rows = order.items.map((i) =>
+    `<tr><td>${i.product_name}</td><td>${i.quantity}</td><td>৳${i.unit_price}</td><td>৳${i.unit_price * i.quantity}</td></tr>`
+  ).join('');
+  const html = `<!DOCTYPE html><html><head><title>Invoice #${order.id}</title>
+    <style>body{font-family:sans-serif;padding:40px;color:#111}table{width:100%;border-collapse:collapse}
+    td,th{border-bottom:1px solid #ddd;padding:10px;text-align:left}.total{text-align:right;font-size:20px}
+    h1{color:#f85606}</style></head><body>
+    <h1>bazaarbd</h1><h2>Invoice — Order #${order.id}</h2>
+    <p>${order.address}<br>${order.phone}<br>Payment: ${order.payment_method.toUpperCase()} (${order.payment_status})</p>
+    <table><tr><th>Product</th><th>Qty</th><th>Unit price</th><th>Amount</th></tr>${rows}</table>
+    <p>Subtotal: ৳${order.subtotal} · Discount: -৳${order.discount} · Delivery: ৳${order.delivery_fee}</p>
+    <p class="total"><b>Total: ৳${order.total}</b></p>
+    <p>Thank you for shopping with BazaarBD.</p>
+    <script>window.print()</script></body></html>`;
+  const win = window.open('', '_blank');
+  if (win) { win.document.write(html); win.document.close(); }
 }

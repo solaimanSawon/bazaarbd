@@ -114,6 +114,29 @@ async function main() {
     await call('POST', `/api/orders/${second.data.order.id}/cancel`, {}, cToken);
     const stockRestored = (await call('GET', `/api/products/${product.id}`)).data.product.stock;
     check('cancellation restores stock', stockRestored === stockMid + 1);
+
+    const question = await call('POST', `/api/products/${product.id}/questions`,
+      { question: 'Is there a warranty?' }, cToken);
+    check('customer can ask a question', question.status === 201);
+    const answer = await call('PUT', `/api/questions/${question.data.id}/answer`,
+      { answer: 'Yes, 6 months seller warranty.' }, sToken);
+    check('seller can answer question', answer.status === 200);
+    const detail = await call('GET', `/api/products/${product.id}`);
+    check('answer visible on product page',
+      detail.data.questions.some((q) => q.answer.includes('warranty')));
+    check('product has a photo', Boolean(detail.data.product.image_url));
+
+    const notifs = await call('GET', '/api/notifications', null, cToken);
+    check('customer got order notifications', notifs.data.notifications.length >= 2);
+    await call('POST', '/api/notifications/read-all', {}, cToken);
+    const notifsAfter = await call('GET', '/api/notifications', null, cToken);
+    check('notifications marked read', notifsAfter.data.unread === 0);
+
+    const shop = await call('GET', `/api/shops/${product.seller_id}`);
+    check('shop page loads with products', shop.data.products.length >= 1 && Boolean(shop.data.shop.shop_name));
+    const filtered = await call('GET', '/api/products?minPrice=1000&maxPrice=2000&inStock=1&sort=discount');
+    check('price and stock filters work',
+      filtered.data.products.every((x) => x.price >= 1000 && x.price <= 2000 && x.stock > 0));
   } finally {
     server.kill();
   }
