@@ -4,7 +4,7 @@ A full-stack e-commerce marketplace for Bangladesh where multiple sellers run
 their own shops, customers order with Cash on Delivery / bKash / Nagad / card,
 and an admin oversees the whole platform.
 
-**Stack:** React 19 · Node.js · Express 5 · SQLite (better-sqlite3) · JWT auth · Vite
+**Stack:** React 19 · Node.js · Express 5 · PostgreSQL (Neon) · JWT auth · Vite
 
 ## Demo accounts
 
@@ -57,7 +57,7 @@ npm run build
 npm start
 ```
 
-Then open http://localhost:3000 — demo data is seeded automatically on first run.
+Set DATABASE_URL to a PostgreSQL connection string (Neon free tier works), then open http://localhost:3000 — demo data is seeded automatically on first run.
 
 For frontend development with hot reload: `npm run dev` (proxies `/api` to port 3000).
 

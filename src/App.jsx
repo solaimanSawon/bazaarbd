@@ -863,7 +863,7 @@ function OrderCard({ order, actions }) {
       <div className="order-head">
         <b>Order #{order.id}</b>
         <span className={`status ${order.status}`}>{STATUS_LABEL[order.status]}</span>
-        <span>{new Date(order.created_at + 'Z').toLocaleString()}</span>
+        <span>{new Date(order.created_at).toLocaleString()}</span>
       </div>
       {order.items.map((i) => (
         <div key={i.id} className="order-item">
@@ -1228,7 +1228,7 @@ function ShopPage({ data, openDetail, addToCart, toggleWish, wishlist }) {
         <div>
           <h1>{shop.shop_name || shop.name} <span className="verified">✓ Verified Seller</span></h1>
           <p>{stats.product_count} products · {stats.total_sold} items sold ·
-            {' '}Seller since {new Date(shop.created_at + 'Z').getFullYear()}</p>
+            {' '}Seller since {new Date(shop.created_at).getFullYear()}</p>
         </div>
       </section>
       <h2>All products from this shop</h2>
@@ -1262,7 +1262,7 @@ function Notifications({ notify }) {
       {items.map((n) => (
         <div key={n.id} className={n.is_read ? 'panel notif' : 'panel notif unread'}>
           <p>{n.is_read ? '🔔' : '🟠'} {n.message}</p>
-          <small>{new Date(n.created_at + 'Z').toLocaleString()}</small>
+          <small>{new Date(n.created_at).toLocaleString()}</small>
         </div>
       ))}
     </main>

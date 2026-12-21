@@ -1,34 +1,111 @@
 'use strict';
 
-const fs = require('fs');
-const path = require('path');
-const Database = require('better-sqlite3');
+/*
+ * PostgreSQL data layer (Neon in production, local Postgres in development).
+ * A tiny prepare()/get()/all()/run() adapter keeps route code readable and
+ * converts ? placeholders to Postgres $1..$n. Transactions use
+ * AsyncLocalStorage so nested prepare() calls join the open transaction.
+ */
+
+const { Pool } = require('pg');
+const { AsyncLocalStorage } = require('async_hooks');
 const bcrypt = require('bcryptjs');
 
-const dataDir = path.join(__dirname, '..', 'data');
-fs.mkdirSync(dataDir, { recursive: true });
-const db = new Database(path.join(dataDir, 'bazaarbd.db'));
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
+const connectionString = process.env.DATABASE_URL
+  || 'postgres://bazaarbd:bazaarbd@localhost:5432/bazaarbd';
+const pool = new Pool({
+  connectionString,
+  ssl: /neon\.tech|sslmode=require/.test(connectionString)
+    ? { rejectUnauthorized: false } : undefined,
+  max: 10,
+});
+const txContext = new AsyncLocalStorage();
 
-db.exec(`
+function toPg(sql) {
+  let i = 0;
+  let out = sql.replace(/\?/g, () => `$${++i}`);
+  out = out.replace(/\bMAX\(/g, 'GREATEST(');
+  if (/INSERT OR IGNORE INTO/i.test(out)) {
+    out = out.replace(/INSERT OR IGNORE INTO/i, 'INSERT INTO');
+    out = /RETURNING/i.test(out)
+      ? out.replace(/RETURNING/i, 'ON CONFLICT DO NOTHING RETURNING')
+      : out + ' ON CONFLICT DO NOTHING';
+  }
+  return out;
+}
+
+const TABLES_WITH_ID = new Set(['users','categories','products','orders','order_items',
+  'reviews','questions','coupons','notifications','newsletter','audit_log']);
+
+function normalizeRow(row) {
+  if (!row) return row;
+  for (const key of ['n', 'product_count', 'total_sold', 'revenue', 'units', 'orders']) {
+    if (typeof row[key] === 'string' && /^\d+$/.test(row[key])) row[key] = Number(row[key]);
+  }
+  return row;
+}
+
+async function exec(sql, params) {
+  const client = txContext.getStore() || pool;
+  const result = await client.query(toPg(sql), params);
+  return result.rows.map(normalizeRow);
+}
+
+const db = {
+  prepare(sql) {
+    return {
+      async get(...params) { return (await exec(sql, params))[0]; },
+      async all(...params) { return exec(sql, params); },
+      async run(...params) {
+        let statement = sql;
+        const insert = statement.match(/INSERT(?: OR IGNORE)? INTO (\w+)/i);
+        if (insert && TABLES_WITH_ID.has(insert[1]) && !/RETURNING/i.test(statement)) {
+          statement += ' RETURNING id';
+        }
+        const rows = await exec(statement, params);
+        return { lastInsertRowid: rows[0] ? rows[0].id : null };
+      },
+    };
+  },
+  async transaction(fn) {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await txContext.run(client, fn);
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  },
+};
+
+async function audit(actorId, action, detail = '') {
+  await db.prepare('INSERT INTO audit_log (actor_id, action, detail) VALUES (?, ?, ?)')
+    .run(actorId || null, action, detail);
+}
+
+const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id SERIAL PRIMARY KEY,
   name TEXT NOT NULL,
   email TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT 'customer' CHECK (role IN ('customer','seller','admin')),
   shop_name TEXT NOT NULL DEFAULT '',
   phone TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE TABLE IF NOT EXISTS categories (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id SERIAL PRIMARY KEY,
   name TEXT NOT NULL UNIQUE,
   icon TEXT NOT NULL DEFAULT '🛍️'
 );
 CREATE TABLE IF NOT EXISTS products (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id SERIAL PRIMARY KEY,
   seller_id INTEGER NOT NULL REFERENCES users(id),
   category_id INTEGER NOT NULL REFERENCES categories(id),
   name TEXT NOT NULL,
@@ -41,10 +118,10 @@ CREATE TABLE IF NOT EXISTS products (
   color TEXT NOT NULL DEFAULT '#f1f5f9',
   is_active INTEGER NOT NULL DEFAULT 1,
   sold_count INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE TABLE IF NOT EXISTS orders (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id SERIAL PRIMARY KEY,
   customer_id INTEGER NOT NULL REFERENCES users(id),
   status TEXT NOT NULL DEFAULT 'pending'
     CHECK (status IN ('pending','confirmed','shipped','delivered','cancelled')),
@@ -57,10 +134,10 @@ CREATE TABLE IF NOT EXISTS orders (
   payment_status TEXT NOT NULL DEFAULT 'unpaid',
   address TEXT NOT NULL,
   phone TEXT NOT NULL,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE TABLE IF NOT EXISTS order_items (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id SERIAL PRIMARY KEY,
   order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
   product_id INTEGER NOT NULL REFERENCES products(id),
   seller_id INTEGER NOT NULL REFERENCES users(id),
@@ -69,12 +146,12 @@ CREATE TABLE IF NOT EXISTS order_items (
   quantity INTEGER NOT NULL CHECK (quantity > 0)
 );
 CREATE TABLE IF NOT EXISTS reviews (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id SERIAL PRIMARY KEY,
   product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
   customer_id INTEGER NOT NULL REFERENCES users(id),
   rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
   comment TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (product_id, customer_id)
 );
 CREATE TABLE IF NOT EXISTS wishlist (
@@ -83,71 +160,61 @@ CREATE TABLE IF NOT EXISTS wishlist (
   PRIMARY KEY (customer_id, product_id)
 );
 CREATE TABLE IF NOT EXISTS coupons (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id SERIAL PRIMARY KEY,
   code TEXT NOT NULL UNIQUE,
   percent INTEGER NOT NULL CHECK (percent BETWEEN 1 AND 90),
   min_subtotal INTEGER NOT NULL DEFAULT 0,
   is_active INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS questions (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id SERIAL PRIMARY KEY,
   product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
   customer_id INTEGER NOT NULL REFERENCES users(id),
   question TEXT NOT NULL,
   answer TEXT NOT NULL DEFAULT '',
   answered_by INTEGER REFERENCES users(id),
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE TABLE IF NOT EXISTS notifications (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id SERIAL PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   message TEXT NOT NULL,
   is_read INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE TABLE IF NOT EXISTS newsletter (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id SERIAL PRIMARY KEY,
   email TEXT NOT NULL UNIQUE,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE TABLE IF NOT EXISTS audit_log (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id SERIAL PRIMARY KEY,
   actor_id INTEGER,
   action TEXT NOT NULL,
   detail TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-`);
+`;
 
-const productColumns = db.prepare('PRAGMA table_info(products)').all().map((c) => c.name);
-if (!productColumns.includes('image_url')) {
-  db.exec("ALTER TABLE products ADD COLUMN image_url TEXT NOT NULL DEFAULT ''");
-}
-
-function audit(actorId, action, detail = '') {
-  db.prepare('INSERT INTO audit_log (actor_id, action, detail) VALUES (?, ?, ?)')
-    .run(actorId || null, action, detail);
-}
-
-function seed() {
-  const userCount = db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
+async function seed() {
+  const userCount = (await db.prepare('SELECT COUNT(*) AS n FROM users').get()).n;
   if (userCount > 0) return;
 
   const insertUser = db.prepare(
     'INSERT INTO users (name, email, password_hash, role, shop_name, phone) VALUES (?, ?, ?, ?, ?, ?)'
   );
   const hash = (pw) => bcrypt.hashSync(pw, 10);
-  const adminId = insertUser.run('Admin', 'admin@bazaarbd.demo', hash('Admin@123'), 'admin', '', '01700000001').lastInsertRowid;
-  const seller1 = insertUser.run('Rahim Uddin', 'seller@bazaarbd.demo', hash('Seller@123'), 'seller', 'Rahim Electronics', '01700000002').lastInsertRowid;
-  const seller2 = insertUser.run('Fatema Begum', 'seller2@bazaarbd.demo', hash('Seller@123'), 'seller', 'Fatema Fashion House', '01700000003').lastInsertRowid;
-  insertUser.run('Demo Customer', 'customer@bazaarbd.demo', hash('Customer@123'), 'customer', '', '01700000004');
+  const adminId = (await insertUser.run('Admin', 'admin@bazaarbd.demo', hash('Admin@123'), 'admin', '', '01700000001')).lastInsertRowid;
+  const seller1 = (await insertUser.run('Rahim Uddin', 'seller@bazaarbd.demo', hash('Seller@123'), 'seller', 'Rahim Electronics', '01700000002')).lastInsertRowid;
+  const seller2 = (await insertUser.run('Fatema Begum', 'seller2@bazaarbd.demo', hash('Seller@123'), 'seller', 'Fatema Fashion House', '01700000003')).lastInsertRowid;
+  await insertUser.run('Demo Customer', 'customer@bazaarbd.demo', hash('Customer@123'), 'customer', '', '01700000004');
 
   const insertCategory = db.prepare('INSERT INTO categories (name, icon) VALUES (?, ?)');
   const cats = {};
   for (const [name, icon] of [
     ['Electronics', '📱'], ['Fashion', '👕'], ['Home & Living', '🏠'],
     ['Beauty', '💄'], ['Grocery', '🛒'], ['Sports', '⚽'],
-  ]) cats[name] = insertCategory.run(name, icon).lastInsertRowid;
+  ]) cats[name] = (await insertCategory.run(name, icon)).lastInsertRowid;
 
   const insertProduct = db.prepare(`
     INSERT INTO products (seller_id, category_id, name, description, price, compare_price, stock, emoji, color, sold_count, image_url)
@@ -166,16 +233,20 @@ function seed() {
     [seller1, cats.Grocery, 'Premium Miniket Rice 5kg', 'Fresh harvest, stone-free, vacuum packed.', 390, 450, 120, '🍚', '#fef3c7', 420, 'https://images.unsplash.com/photo-1586201375761-83865001e31c?w=800&q=80&auto=format&fit=crop'],
     [seller2, cats.Sports, 'Professional Cricket Bat', 'Kashmir willow, full size, free cover included.', 2750, 3500, 12, '🏏', '#ffedd5', 33, 'https://images.unsplash.com/photo-1531415074968-036ba1b575da?w=800&q=80&auto=format&fit=crop'],
   ];
-  for (const p of products) insertProduct.run(...p);
+  for (const p of products) await insertProduct.run(...p);
 
   const insertCoupon = db.prepare('INSERT INTO coupons (code, percent, min_subtotal) VALUES (?, ?, ?)');
-  insertCoupon.run('WELCOME10', 10, 500);
-  insertCoupon.run('EID25', 25, 2000);
-  insertCoupon.run('FREESHIP', 5, 1000);
+  await insertCoupon.run('WELCOME10', 10, 500);
+  await insertCoupon.run('EID25', 25, 2000);
+  await insertCoupon.run('FREESHIP', 5, 1000);
 
-  audit(adminId, 'seed', 'Demo data created');
+  await audit(adminId, 'seed', 'Demo data created');
 }
 
-seed();
 
-module.exports = { db, audit };
+async function initDb() {
+  await pool.query(SCHEMA);
+  await seed();
+}
+
+module.exports = { db, audit, pool, initDb };

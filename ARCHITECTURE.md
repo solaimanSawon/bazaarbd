@@ -9,7 +9,7 @@ Browser (React SPA)
 Express API  (server/index.js)   ── auth, catalogue, orders, seller/admin
     │
     ▼
-SQLite database (server/db.js)   ── one file, seeded automatically
+PostgreSQL (Neon, permanent)     ── seeded automatically on first run
 ```
 
 One Node service serves both the API and the built React app, so deployment
@@ -56,7 +56,7 @@ is a single Render web service. Money is stored as integer taka everywhere.
 
 ```
 server/index.js   REST API (~30 endpoints)
-server/db.js      schema + seed data + audit helper
+server/db.js      PostgreSQL pool, schema, seed data, transactions
 src/App.jsx       React SPA (shop, detail, cart, checkout, panels, modals)
 src/style.css     design system incl. dark mode
 test/smoke.test.js  31 end-to-end API tests
@@ -65,6 +65,6 @@ render.yaml       deployment blueprint
 
 ## Scaling path
 
-SQLite → PostgreSQL, image uploads to object storage, Redis cache for the
+Read replicas / connection pooling at scale, image uploads to object storage, Redis cache for the
 catalogue, and a real payment gateway (SSLCommerz / bKash) are the natural
 next steps; the API surface would not need to change.
